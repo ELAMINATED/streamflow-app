@@ -25,9 +25,12 @@ From the repository root:
 
 ```bat
 cmd /c build.bat
-build\StreamServer.exe
+run.bat
 ```
 
+`run.bat` can also be double-clicked from File Explorer; it builds the
+executable if needed and sets the repository root as the working directory.
+Keep the repository's `web/` and `data/` folders beside the launcher.
 The server binds only to `http://127.0.0.1:8080`, opens the StreamFlow client in
 Edge or Chrome app mode when available, and falls back to the default browser.
 Press Ctrl+C in the server console to stop it cleanly. The VS Code F5 launch
@@ -76,14 +79,31 @@ are rejected. The server never binds to a LAN interface.
 Use **Add media** to import a public HTTPS M3U playlist or JSON feed, or add a
 single stream manually. M3U `EXTINF` titles, group/type attributes, episode
 labels, and logo URLs are used when present; JSON feeds may be a top-level
-array or an object containing `items`/`streams`. feed requests run in the browser, require provider CORS permission, omit
+array or an object containing `items`/`streams`. Feed requests run in the browser, require provider CORS permission, omit
 cookies/browser credentials, reject redirects, and are limited to 5 MB. No
 provider web pages or login portals are scraped. Tokens embedded in feed or
 media URLs are used as supplied; imported media URLs are stored locally. The
-feed URL itself is not stored. Imports are snapshots rather than live
+backend does not store feed URLs; the browser caches each feed URL with its
+parsed items in IndexedDB for 12 hours. Imports are snapshots rather than live
 subscriptions; re-imports skip media URLs already in the library.
 
-The local library supports up to 512 entries across movies, series episodes,
+The import form includes a curated, non-exhaustive directory of compatible
+sources and quick-add feeds for Pluto TV, Samsung TV Plus, IPTV-org
+movies/entertainment, and Pakistan channels. It also lists Internet Archive and
+Wikimedia Commons direct-media options, plus the Jamendo music and TMDb
+metadata integrations. Each entry links to its source and, when available,
+the playlist itself. The Plex preset is deliberately
+disabled because the circulated public M3U inspected for this feature embeds a
+Plex access token; use a Plex feed you are authorized to use instead. Quick-add
+feeds are third-party lists, may vary by region, and do not guarantee playback
+rights. M3U parsing yields between batches to keep the UI responsive.
+Parsed feed entries are cached in IndexedDB by feed URL for 12 hours. Import
+reuses a valid cache; **Refresh Feed** bypasses it and replaces the cached
+snapshot. Library grids render 100 cards at a time and append more through an
+intersection sentinel. Search and category filters run against the full loaded
+catalog before the visible slice is reset, and poster/logo images load lazily.
+
+The local library supports up to 5,000 entries across movies, series episodes,
 live TV, sports, and music. User entries and mounted mirrors are stored in
 `data/user_catalog.json`; bookmarks and playback history are stored in
 `data/mylist.txt` and `data/history.txt`. These runtime files are ignored by
@@ -104,7 +124,13 @@ TMDb API read access token, which you can enter under **Provider settings**.
 Availability is informational and links to the provider/JustWatch details; it
 does not supply a playable stream or unlock a title. StreamFlow only shows
 **Play your source** when a matching title is already in your own library.
-The interface includes the required TMDb notice and JustWatch attribution.
+Selecting a guide title opens an on-demand details page with description,
+genres, cast, and optional regional availability. Details and availability are
+cached in browser memory during the session; title details are not loaded for
+every catalog card. The interface includes the required TMDb notice and
+JustWatch attribution. The current integration uses TMDb, not IMDb. IMDb's
+Graph API requires an approved AWS Data Exchange subscription and credentials;
+it is not configured in StreamFlow ([IMDb access requirements](https://data.imdb.com/documentation/api-documentation/getting-access/)).
 
 The **Music** page can search and play Jamendo tracks after you enter a Jamendo
 API client ID. The integration requests Creative Commons non-commercial

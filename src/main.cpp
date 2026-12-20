@@ -37,7 +37,7 @@ using json = nlohmann::json;
 namespace {
 
 const char* SERVER_URL = "http://127.0.0.1:8080";
-const int MAX_NODES = MAX_MEDIA_ITEMS * MAX_MEDIA_SOURCES;
+const int MAX_NODES = 4096;
 const int LOG_CAPACITY = 48;
 
 struct ConnectorNode {
@@ -69,7 +69,7 @@ struct BackendState {
     uint64_t userMediaSequence;
 
     BackendState()
-        : lookup(521), buffer(48), router(64), nodeCount(0), myListCount(0),
+        : lookup(5003), buffer(48), router(64), nodeCount(0), myListCount(0),
           logStart(0), logCount(0), packetSequence(0), customSourceSequence(0),
           userMediaSequence(0) {}
 };
@@ -231,8 +231,9 @@ bool saveMyList() {
 
 bool saveHistory() {
     ofstream output("data/history.txt", ios::trunc);
-    HistoryEntry entries[MAX_MEDIA_ITEMS];
-    int count = state.playback.historySnapshot(entries, MAX_MEDIA_ITEMS);
+    vector<HistoryEntry> entries(MAX_MEDIA_ITEMS);
+    int count =
+        state.playback.historySnapshot(entries.data(), MAX_MEDIA_ITEMS);
     for (int i = 0; i < count; ++i) {
         output << entries[i].mediaId << '|' << entries[i].title << '|'
                << entries[i].progressSeconds << '\n';
@@ -408,7 +409,7 @@ void loadPersistence() {
     }
 
     ifstream historyFile("data/history.txt");
-    HistoryEntry saved[MAX_MEDIA_ITEMS];
+    vector<HistoryEntry> saved(MAX_MEDIA_ITEMS);
     int count = 0;
     while (getline(historyFile, line) && count < MAX_MEDIA_ITEMS) {
         stringstream parser(line);
@@ -1131,9 +1132,9 @@ void installRoutes(httplib::Server& server) {
     server.Get("/api/v1/history",
                [](const httplib::Request&, httplib::Response& response) {
                    lock_guard<mutex> lock(state.guard);
-                   HistoryEntry entries[MAX_MEDIA_ITEMS];
-                   int count = state.playback.historySnapshot(entries,
-                                                              MAX_MEDIA_ITEMS);
+                   vector<HistoryEntry> entries(MAX_MEDIA_ITEMS);
+                   int count = state.playback.historySnapshot(
+                       entries.data(), MAX_MEDIA_ITEMS);
                    json result = json::array();
                    for (int i = 0; i < count; ++i) {
                        result.push_back(
@@ -1440,16 +1441,16 @@ void installRoutes(httplib::Server& server) {
                    for (int i = 0; i < sourceCount; ++i) {
                        heap.push_back(sourceJson(sources[i]));
                    }
-                   EpisodeEntry episodes[MAX_SERIES_EPISODES];
+                   vector<EpisodeEntry> episodes(MAX_SERIES_EPISODES);
                    int episodeCount = state.playback.episodeSnapshot(
-                       episodes, MAX_SERIES_EPISODES);
+                       episodes.data(), MAX_SERIES_EPISODES);
                    json episodeChain = json::array();
                    for (int i = 0; i < episodeCount; ++i) {
                        episodeChain.push_back(episodeJson(episodes[i]));
                    }
-                   HistoryEntry history[MAX_MEDIA_ITEMS];
+                   vector<HistoryEntry> history(MAX_MEDIA_ITEMS);
                    int historyCount = state.playback.historySnapshot(
-                       history, MAX_MEDIA_ITEMS);
+                       history.data(), MAX_MEDIA_ITEMS);
                    json stack = json::array();
                    for (int i = 0; i < historyCount; ++i) {
                        stack.push_back(json{{"id", history[i].mediaId},

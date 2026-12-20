@@ -34,6 +34,12 @@ user-supplied API read token. It displays metadata, descriptions and provider
 availability; it does not provide direct playable media. Regional availability
 links are attributed to TMDb/JustWatch. A **Play** action is shown only when a
 matching direct source already exists in the user's library.
+Selecting a guide title opens an on-demand detail page with metadata, cast,
+genres, and an explicit regional-availability action. Title details and
+availability responses are cached in browser memory per session; the catalog
+does not issue detail requests for every displayed card. The integration uses
+TMDb rather than IMDb. IMDb Graph API access requires an approved AWS Data
+Exchange subscription and credentials and is not configured by this client.
 
 The optional Jamendo catalog provides search and direct browser audio playback
 for Creative Commons non-commercial tracks, requiring a user-supplied client
@@ -50,9 +56,27 @@ credentials are omitted,
 redirects are rejected, and feed size is limited to 5 MB. M3U group/type
 metadata, episode labels, and logo URLs are used when present. JSON feeds are
 top-level arrays or objects containing `items`/`streams`. Imports are
-snapshots, idempotent by direct media URL, and limited to 512 library entries.
-The feed URL is not stored, but imported media URLs—including any tokens they
-contain—are persisted locally.
+snapshots, idempotent by direct media URL, and limited to 5,000 library entries.
+M3U parsing yields between line batches so large playlists do not monopolize
+the browser UI. The importer reads `tvg-logo` posters and `group-title`
+categories and reports browser CORS failures with guidance.
+The Add Media view shows a curated, non-exhaustive source directory with
+source-page and available-feed links. Quick-add presets cover public Pluto TV
+and Samsung TV Plus feeds, IPTV-org movies and entertainment categories, and
+Pakistan channels. The directory also lists Internet Archive and Wikimedia
+Commons direct-media sources and the existing Jamendo and TMDb integrations.
+The Plex preset is disabled unless the user supplies an authorized feed,
+because a public playlist inspected for this integration embedded an access
+token. Compatible source types also include browser-readable M3U and JSON
+catalogs and direct HLS/MP4 media URLs.
+Normalized feed entries are cached in IndexedDB by feed URL for 12 hours;
+**Refresh Feed** bypasses the cache. Library grids render 100 items initially
+and append another 100 when an IntersectionObserver sentinel approaches the
+viewport. Search and category filters operate over the complete loaded catalog
+before resetting the visible slice, and channel artwork uses lazy loading.
+The feed URL is not stored by the backend, but the browser's IndexedDB cache
+stores the URL locally; imported media URLs—including any tokens they
+contain—are also persisted locally.
 
 Series entries can include or derive a series grouping name, season, and
 episode. Entries and user-mounted mirrors persist locally in

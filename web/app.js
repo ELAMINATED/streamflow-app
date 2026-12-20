@@ -17,6 +17,81 @@
   ];
 
   const PROVIDER_SETTINGS_KEY = "streamflow_providers_v1";
+  const MAX_IMPORT_ENTRIES = 5000;
+  const M3U_PARSE_CHUNK_LINES = 1000;
+  const MEDIA_GRID_BATCH_SIZE = 100;
+  const FEED_CACHE_DATABASE = "streamflow-provider-feeds";
+  const FEED_CACHE_STORE = "feeds";
+  const FEED_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+  const QUICK_CATALOG_PRESETS = [
+    {
+      id: "pluto",
+      label: "Pluto TV (Free Movies & TV)",
+      url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plutotv_all.m3u",
+      sourcePage: "https://github.com/BuddyChewChew/app-m3u-generator",
+      format: "M3U · all listed regions",
+      sourceNote: "Community-maintained FAST channel list; provider availability is regional."
+    },
+    {
+      id: "plex",
+      label: "Plex Live TV (Free Channels)",
+      sourcePage: "https://www.plex.tv/live-tv/",
+      format: "Your own authorized M3U",
+      sourceNote: "No token-free public M3U was verified; use a feed from your own authorized account.",
+      unavailable: "No token-free public Plex M3U was verified. Add a playlist URL you are authorized to use."
+    },
+    {
+      id: "samsung",
+      label: "Samsung TV Plus (Free Channels)",
+      url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/samsungtvplus_all.m3u",
+      sourcePage: "https://github.com/BuddyChewChew/app-m3u-generator",
+      format: "M3U · all listed regions",
+      sourceNote: "Community-maintained FAST channel list; provider availability is regional."
+    },
+    {
+      id: "iptv-movies",
+      label: "IPTV-org Public Movies & Entertainment",
+      url: "https://iptv-org.github.io/iptv/categories/movies.m3u",
+      additionalUrls: ["https://iptv-org.github.io/iptv/categories/entertainment.m3u"],
+      sourcePage: "https://github.com/iptv-org/iptv/blob/master/PLAYLISTS.md",
+      format: "M3U · Movies + Entertainment",
+      sourceNote: "Community-submitted stream links; verify rights and availability for your region."
+    },
+    {
+      id: "iptv-pakistan",
+      label: "IPTV-org Pakistan Channels",
+      url: "https://iptv-org.github.io/iptv/countries/pk.m3u",
+      sourcePage: "https://github.com/iptv-org/iptv/blob/master/PLAYLISTS.md",
+      format: "M3U · Pakistan",
+      sourceNote: "Community-submitted stream links; verify rights and availability for your region."
+    }
+  ];
+  const ADDITIONAL_PUBLIC_SOURCES = [
+    {
+      label: "Internet Archive · Moving Image Archive",
+      sourcePage: "https://archive.org/details/movies",
+      format: "Direct MP4 media URL",
+      sourceNote: "Use direct files from public-domain or openly licensed item pages; the archive page itself is not a stream."
+    },
+    {
+      label: "Wikimedia Commons · Video",
+      sourcePage: "https://commons.wikimedia.org/wiki/Category:Videos",
+      format: "Direct browser-supported media URL",
+      sourceNote: "Check each file's license and use its direct media URL rather than the file-description page."
+    },
+    {
+      label: "Jamendo",
+      sourcePage: "https://developer.jamendo.com/v3.0",
+      format: "Creative Commons music API",
+      sourceNote: "Use the Music page with a Jamendo client ID; track license and attribution are shown."
+    },
+    {
+      label: "TMDb",
+      sourcePage: "https://developer.themoviedb.org/docs",
+      format: "Movie/TV metadata only",
+      sourceNote: "Provides descriptions, artwork, and provider availability; it does not supply playable streams."
+    }
+  ];
   const defaultProviderSettings = {
     tmdbEnabled: true,
     tmdbToken: "",
@@ -48,8 +123,14 @@
     genre: "",
     sort: "trending",
     protocol: "",
+    catalogGridSearch: "",
     dark: localStorage.getItem("streamflow_theme_v1") === "dark",
     catalog: [],
+    mediaGridCounter: 0,
+    mediaGridData: new Map(),
+    mediaGridObserver: null,
+    feedCacheDbPromise: null,
+    providerAdditionalUrls: [],
     heroItems: [],
     heroIndex: 0,
     savedIds: new Set(),
@@ -78,6 +159,10 @@
     discoverType: "all",
     discoverPage: 1,
     discoverItems: [],
+    selectedTitle: null,
+    titleReturnRoute: "discover",
+    tmdbDetailCache: new Map(),
+    tmdbAvailabilityCache: new Map(),
     musicQuery: "",
     musicOffset: 0,
     musicTracks: [],
@@ -183,7 +268,80 @@
         'Add a direct media source to populate this view.' +
         '<br><button class="button button-primary button-small" data-nav="add">Add a stream</button></div>';
     }
-    return '<div class="media-grid">' + items.map(mediaCard).join("") + '</div>';
+    const gridId = String(++state.mediaGridCounter);
+    const visible = Math.min(MEDIA_GRID_BATCH_SIZE, items.length);
+    state.mediaGridData.set(gridId, { items: items, visible: visible, loading: false });
+    const cards = items.slice(0, visible).map((item, index) =>
+      mediaCard(item, index)).join("");
+    if (items.length <= visible) return '<div class="media-grid">' + cards + '</div>';
+    window.setTimeout(observeMediaGridSentinels, 0);
+    const sentinel = "IntersectionObserver" in window
+      ? '<div class="media-grid-sentinel" data-grid-sentinel="' + gridId +
+        '" role="status">Showing ' + visible + ' of ' + items.length +
+        ' · scroll to load more</div>'
+      : '<button class="media-grid-sentinel" data-action="load-more-grid" data-grid-id="' +
+        gridId + '">Load 100 more · ' + visible + ' of ' + items.length + '</button>';
+    return '<div class="media-grid" data-media-grid="' + gridId + '">' +
+      cards + '</div>' + sentinel;
+  }
+
+  function resetMediaGridPagination() {
+    if (state.mediaGridObserver) state.mediaGridObserver.disconnect();
+    state.mediaGridObserver = null;
+    state.mediaGridData.clear();
+    state.mediaGridCounter = 0;
+  }
+
+  function loadMoreMediaGrid(gridId) {
+    const gridState = state.mediaGridData.get(String(gridId));
+    const grid = $('.media-grid[data-media-grid="' + gridId + '"]');
+    const sentinel = $('.media-grid-sentinel[data-grid-sentinel="' + gridId +
+      '"], .media-grid-sentinel[data-grid-id="' + gridId + '"]');
+    if (!gridState || !grid || gridState.loading) return;
+    gridState.loading = true;
+    const start = gridState.visible;
+    const end = Math.min(start + MEDIA_GRID_BATCH_SIZE, gridState.items.length);
+    const cards = gridState.items.slice(start, end).map((item, index) =>
+      mediaCard(item, start + index)).join("");
+    grid.insertAdjacentHTML("beforeend", cards);
+    gridState.visible = end;
+    gridState.loading = false;
+    const catalogCount = $("#catalog-grid-count");
+    if (catalogCount && grid.closest("#catalog-grid-region")) {
+      catalogCount.textContent = "Showing " + end + " of " +
+        gridState.items.length + " matching stream" +
+        (gridState.items.length === 1 ? "" : "s");
+    }
+    if (!sentinel) return;
+    if (end >= gridState.items.length) {
+      sentinel.remove();
+      state.mediaGridData.delete(String(gridId));
+      return;
+    }
+    if (sentinel.tagName === "BUTTON") {
+      sentinel.textContent = "Load 100 more · " + end + " of " + gridState.items.length;
+    } else {
+      sentinel.textContent = "Showing " + end + " of " + gridState.items.length +
+        " · scroll to load more";
+    }
+  }
+
+  function observeMediaGridSentinels() {
+    if (!("IntersectionObserver" in window)) return;
+    if (!state.mediaGridObserver) {
+      state.mediaGridObserver = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            loadMoreMediaGrid(entry.target.dataset.gridSentinel);
+          }
+        });
+      }, { root: $("#page-content"), rootMargin: "360px 0px" });
+    }
+    $$(".media-grid-sentinel[data-grid-sentinel]").forEach((sentinel) => {
+      if (sentinel.dataset.observed) return;
+      sentinel.dataset.observed = "true";
+      state.mediaGridObserver.observe(sentinel);
+    });
   }
 
   function sectionHead(title, note, action) {
@@ -363,6 +521,40 @@
     }) || null;
   }
 
+  async function cachedTmdbRequest(cache, key, path) {
+    if (cache.has(key)) return cache.get(key);
+    const request = tmdbRequest(path);
+    cache.set(key, request);
+    try {
+      return await request;
+    } catch (error) {
+      cache.delete(key);
+      throw error;
+    }
+  }
+
+  function loadTmdbTitleDetails(kind, id) {
+    const key = kind + ":" + id;
+    return cachedTmdbRequest(
+      state.tmdbDetailCache,
+      key,
+      kind + "/" + encodeURIComponent(id) + "?append_to_response=credits"
+    );
+  }
+
+  function openTitleDetails(kind, id, title) {
+    if (state.route !== "title") state.titleReturnRoute = state.route;
+    state.selectedTitle = { kind: kind, id: Number(id), title: text(title) };
+    state.route = "title";
+    return renderPage();
+  }
+
+  function closeTitleDetails() {
+    state.selectedTitle = null;
+    state.route = state.titleReturnRoute || "discover";
+    return renderPage();
+  }
+
   function tmdbPoster(path) {
     if (!path || !/^\/[A-Za-z0-9_./-]+$/.test(path)) return "";
     return "https://image.tmdb.org/t/p/w500" + path;
@@ -377,24 +569,92 @@
     const poster = tmdbPoster(item.poster_path);
     const overview = text(item.overview);
     const detailKind = type === "tv" ? "tv" : "movie";
-    return '<article class="media-card provider-media-card" style="--stagger:' +
-      Math.min(index, 16) + '">' +
+    const detailAttrs = 'data-title-detail-kind="' + detailKind +
+      '" data-title-detail-id="' + Number(item.id) +
+      '" data-title-detail-title="' + escapeHtml(title) + '"';
+    return '<article class="media-card provider-media-card tmdb-card" ' + detailAttrs +
+      ' style="--stagger:' + Math.min(index, 16) + '">' +
+      '<div class="tmdb-card-art">' +
       (poster ? '<img class="provider-poster" src="' + escapeHtml(poster) +
-        '" alt="" loading="lazy" referrerpolicy="no-referrer">' : "") +
+        '" alt="" loading="lazy" referrerpolicy="no-referrer">' :
+        '<div class="tmdb-no-artwork">No artwork available</div>') +
+      '<div class="tmdb-hover-actions">' +
+      (local ? '<button class="button button-primary button-small" data-play="' +
+        escapeHtml(local.id) + '">Play</button>' :
+        '<button class="button button-quiet button-small" data-nav="add">Add source</button>') +
+      '<button class="button button-quiet button-small" ' + detailAttrs + '>Details</button></div></div>' +
       '<div class="card-body"><div class="card-title-row"><h3 class="card-title">' +
-      escapeHtml(title) + '</h3>' +
+      '<button class="tmdb-title-button" ' + detailAttrs + '>' + escapeHtml(title) + '</button></h3>' +
       (Number(item.vote_average) > 0 ? '<span class="rating">★ ' +
         Number(item.vote_average).toFixed(1) + '</span>' : "") + '</div>' +
       '<div class="card-meta"><span>' + escapeHtml(year) + '</span><span>' +
       (type === "tv" ? "TV series" : "Movie") + '</span></div>' +
       (overview ? '<p class="provider-overview">' + escapeHtml(overview) + '</p>' : "") +
-      '<div class="provider-card-actions">' +
-      (local ? '<button class="button button-primary button-small" data-play="' +
-        escapeHtml(local.id) + '">Play your source</button>' :
-        '<button class="button button-quiet button-small" data-nav="add">Add an authorized source</button>') +
-      '<button class="button button-quiet button-small" data-tmdb-kind="' + detailKind +
-        '" data-tmdb-id="' + Number(item.id) + '" data-tmdb-title="' +
-        escapeHtml(title) + '">Availability</button></div></div></article>';
+      '</div></article>';
+  }
+
+  async function renderTitleDetails() {
+    const selected = state.selectedTitle;
+    if (!selected || !Number.isFinite(selected.id)) {
+      state.route = "discover";
+      return renderDiscover(false);
+    }
+    const page = $("#page-content");
+    try {
+      const details = await loadTmdbTitleDetails(selected.kind, selected.id);
+      const title = details.title || details.name || selected.title;
+      const date = details.release_date || details.first_air_date || "";
+      const year = text(date).slice(0, 4);
+      const isMovie = selected.kind === "movie";
+      const local = matchingLibraryItem(title, year, isMovie ? "movie" : "tv");
+      const poster = tmdbPoster(details.poster_path);
+      const backdrop = tmdbPoster(details.backdrop_path);
+      const genres = (details.genres || []).map((genre) => genre.name).filter(Boolean);
+      const cast = details.credits && Array.isArray(details.credits.cast)
+        ? details.credits.cast.slice(0, 8).map((person) => person.name).filter(Boolean)
+        : [];
+      const runtime = isMovie
+        ? Number(details.runtime || 0)
+        : Number((details.episode_run_time || [])[0] || 0);
+      const metadata = [
+        year,
+        isMovie ? (runtime ? runtime + " min" : "") : (runtime ? runtime + " min/episode" : ""),
+        Number(details.vote_average) > 0 ? "TMDb " + Number(details.vote_average).toFixed(1) + "/10" : ""
+      ].filter(Boolean);
+      page.innerHTML = '<div class="page-transition title-detail-page">' +
+        '<button class="button button-quiet title-back-button" data-action="title-back">← Back to guide</button>' +
+        '<section class="title-detail-hero" style="' +
+        (backdrop ? 'background-image:linear-gradient(90deg,var(--sf-bg) 5%,color-mix(in srgb,var(--sf-bg) 85%,transparent) 58%,transparent),url(\'' +
+          escapeHtml(backdrop) + '\')' : "") + '">' +
+        '<div class="title-detail-art">' + (poster
+          ? '<img src="' + escapeHtml(poster) + '" alt="" referrerpolicy="no-referrer">'
+          : '<div class="tmdb-no-artwork title-no-artwork">No artwork available</div>') + '</div>' +
+        '<div class="title-detail-copy"><div class="eyebrow">' +
+        (isMovie ? "MOVIE" : "TV SERIES") + ' · TMDb</div><h1>' + escapeHtml(title) + '</h1>' +
+        '<div class="title-detail-meta">' + metadata.map((value) =>
+          '<span>' + escapeHtml(value) + '</span>').join("") + '</div>' +
+        (genres.length ? '<div class="title-detail-genres">' + genres.map((genre) =>
+          '<span>' + escapeHtml(genre) + '</span>').join("") + '</div>' : "") +
+        (details.overview ? '<p class="title-detail-overview">' +
+          escapeHtml(details.overview) + '</p>' : '<p class="title-detail-overview">No description is available.</p>') +
+        '<div class="title-detail-actions">' +
+        (local ? '<button class="button button-primary" data-play="' + escapeHtml(local.id) +
+          '">Play your source</button>' :
+          '<button class="button button-primary" data-nav="add">Add an authorized source</button>') +
+        '<button class="button button-quiet" data-tmdb-kind="' + selected.kind +
+          '" data-tmdb-id="' + selected.id + '" data-tmdb-title="' + escapeHtml(title) +
+          '">Where to watch</button></div>' +
+        (cast.length ? '<div class="title-detail-cast"><strong>Cast</strong><span>' +
+          cast.map(escapeHtml).join(" · ") + '</span></div>' : "") +
+        '<p class="provider-attribution">Metadata and provider availability are provided by TMDb. ' +
+        'Availability is informational and does not provide playback rights. Play is available only for a matching source in your library.</p>' +
+        '</div></section></div>';
+    } catch (error) {
+      page.innerHTML = '<div class="page-transition"><button class="button button-quiet title-back-button" ' +
+        'data-action="title-back">← Back to guide</button><div class="empty-state">' +
+        '<strong>Could not load title details</strong>' + escapeHtml(error.message) +
+        '<br><button class="button button-primary button-small" data-action="retry-view">Try again</button></div></div>';
+    }
   }
 
   async function renderDiscover(append) {
@@ -593,8 +853,12 @@
     modal.classList.add("open");
     modal.setAttribute("aria-hidden", "false");
     try {
-      const data = await tmdbRequest(kind + "/" + encodeURIComponent(id) + "/watch/providers");
       const region = text(state.providers.region).toUpperCase();
+      const data = await cachedTmdbRequest(
+        state.tmdbAvailabilityCache,
+        kind + ":" + id + ":" + region,
+        kind + "/" + encodeURIComponent(id) + "/watch/providers"
+      );
       const country = (data.results || {})[region];
       let providers = "";
       if (country) {
@@ -630,17 +894,48 @@
     modal.setAttribute("aria-hidden", "true");
   }
 
+  function browseType() {
+    return ({ movies: "movie", series: "series", live: "live",
+      sports: "sports" }[state.route] || "");
+  }
+
+  function renderBrowseGrid() {
+    const region = $("#catalog-grid-region");
+    if (!region) return;
+    resetMediaGridPagination();
+    $$(".filter-chip").forEach((chip) =>
+      chip.classList.toggle("active", chip.dataset.genre === state.genre));
+    const type = browseType();
+    const query = state.catalogGridSearch.trim().toLocaleLowerCase();
+    const items = state.catalog.filter((item) => {
+      if (type && item.type !== type) return false;
+      if (state.genre &&
+          !text(item.genre).toLocaleLowerCase().includes(state.genre.toLocaleLowerCase())) return false;
+      if (state.protocol && !(item.sources || []).some((source) =>
+        text(source.protocol).toLocaleLowerCase() === state.protocol)) return false;
+      if (query && ![
+        item.title, item.genre, item.description, item.type, item.seriesId
+      ].some((value) => text(value).toLocaleLowerCase().includes(query))) return false;
+      return true;
+    });
+    region.innerHTML = mediaGrid(items);
+    const count = $("#catalog-grid-count");
+    if (count) {
+      const visible = Math.min(MEDIA_GRID_BATCH_SIZE, items.length);
+      count.textContent = items.length
+        ? "Showing " + visible + " of " + items.length + " matching stream" +
+          (items.length === 1 ? "" : "s")
+        : "0 matching streams";
+    }
+  }
+
   async function renderBrowse() {
-    const type = ({ movies: "movie", series: "series", live: "live",
-      sports: "sports", music: "music" }[state.route] || "");
-    const params = new URLSearchParams();
-    if (type) params.set("type", type);
-    if (state.genre) params.set("genre", state.genre);
-    if (state.protocol) params.set("protocol", state.protocol);
-    params.set("sort", state.sort);
-    const data = await api("/api/v1/catalog?" + params.toString());
+    resetMediaGridPagination();
+    const data = await api("/api/v1/catalog?sort=" + encodeURIComponent(state.sort));
     state.catalog = data.items || [];
-    const genres = Array.from(new Set(state.catalog.map((item) => item.genre).filter(Boolean)));
+    const routeItems = state.catalog.filter((item) =>
+      !browseType() || item.type === browseType());
+    const genres = Array.from(new Set(routeItems.map((item) => item.genre).filter(Boolean)));
     const chips = ["", ...genres].map((genre) =>
       '<button class="filter-chip ' + (state.genre === genre ? "active" : "") +
       '" data-genre="' + escapeHtml(genre) + '">' +
@@ -655,7 +950,7 @@
       epg = sectionHead("On the air", "Live channels synced from the catalog") +
         '<div class="sf-surface" style="border:1px solid var(--sf-border);border-radius:15px;overflow:hidden">' +
         (guide.channels || []).map((channel) => {
-          const item = state.catalog.find((entry) => entry.id === channel.id);
+          const item = routeItems.find((entry) => entry.id === channel.id);
           if (!item) return "";
           return '<div class="epg-row"><div class="epg-info"><strong>' +
             escapeHtml(channel.title) + '</strong><small><span class="live-tag">● LIVE</span> · ' +
@@ -666,15 +961,20 @@
     }
     $("#page-content").innerHTML = '<div class="page-transition"><div class="page-heading"><div>' +
       '<div class="eyebrow">YOUR STREAMING LIBRARY</div><h1>' +
-      escapeHtml(routeTitle()) + '</h1><div class="muted">' + data.total +
-      ' user-added stream' + (data.total === 1 ? '' : 's') + '</div></div>' +
+      escapeHtml(routeTitle()) + '</h1><div class="muted">' + routeItems.length +
+      ' user-added stream' + (routeItems.length === 1 ? '' : 's') + '</div></div>' +
       '<select class="browse-select" id="sort-select" aria-label="Sort catalog">' +
       sortOptions + '</select></div><div class="filter-row">' + chips +
       '<select class="browse-select" id="protocol-select" aria-label="Protocol filter">' +
       '<option value="">All protocols</option><option value="hls" ' +
       (state.protocol === "hls" ? "selected" : "") + '>HLS</option><option value="http" ' +
       (state.protocol === "http" ? "selected" : "") + '>HTTP</option></select></div>' +
-      mediaGrid(state.catalog) + epg + '</div>';
+      '<div class="catalog-grid-toolbar"><input id="catalog-grid-search" type="search" value="' +
+      escapeHtml(state.catalogGridSearch) +
+      '" placeholder="Search all cached titles and categories" aria-label="Search all catalog items">' +
+      '<span id="catalog-grid-count" class="muted"></span></div>' +
+      '<div id="catalog-grid-region"></div>' + epg + '</div>';
+    renderBrowseGrid();
   }
 
   async function renderMyList() {
@@ -745,15 +1045,41 @@
   }
 
   function renderAddStream() {
+    state.providerAdditionalUrls = [];
+    const publicSourceRows = QUICK_CATALOG_PRESETS.concat(ADDITIONAL_PUBLIC_SOURCES).map((source) => {
+      const feedLinks = [source.url].concat(source.additionalUrls || [])
+        .filter(Boolean).map((url, index) =>
+          '<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer">Feed ' +
+          (index + 1) + '</a>').join("");
+      return '<article class="public-source-row"><div><strong>' +
+        escapeHtml(source.label) + '</strong><span>' + escapeHtml(source.format || "M3U · user-provided feed") +
+        '</span><small>' + escapeHtml(source.sourceNote || "") + '</small></div>' +
+        '<div class="public-source-links"><a href="' + escapeHtml(source.sourcePage || source.url || "#") +
+        '" target="_blank" rel="noopener noreferrer">Source</a>' + feedLinks + '</div></article>';
+    }).join("");
     $("#page-content").innerHTML = '<div class="page-transition"><div class="page-heading"><div>' +
       '<div class="eyebrow">YOUR LIBRARY</div><h1>Add media</h1>' +
       '<div class="muted">Import a catalog feed, or add a single direct stream.</div></div></div>' +
       '<section class="content-section"><h2>Import provider catalog</h2>' +
-      '<p class="form-help">Paste a public HTTPS M3U playlist URL or JSON feed URL. Titles, types, groups, episode details, and available poster URLs are read from the feed. The provider must allow browser CORS. Imports are limited to 512 library entries. Provider web pages and login portals are not supported; cookies and login credentials are not used.</p>' +
+      '<p class="form-help">Paste a public HTTPS M3U playlist URL or JSON feed URL. Titles, types, groups, episode details, and available poster URLs are read from the feed. The provider must allow browser CORS. Imports are limited to 5,000 library entries. Parsed feeds are cached in IndexedDB for 12 hours; use Refresh Feed to bypass the cache. Provider web pages and login portals are not supported; cookies and login credentials are not used.</p>' +
       '<form id="provider-form" class="node-form media-form provider-form">' +
       '<label class="form-wide">Provider feed URL<input name="feedUrl" required type="url" placeholder="https://provider.example/catalog.m3u"></label>' +
-      '<p class="form-help form-wide">M3U entries are categorized from their group/title metadata; JSON feeds may return an array or an <code>items</code> array with title and URL fields. This imports a snapshot; re-import to check for new entries. Duplicate media URLs are skipped. The feed URL is not stored, but imported media URLs are saved locally. Tokens embedded in URLs are used as supplied.</p>' +
+      '<div class="quick-catalogs form-wide"><strong>Quick-Add Free Public Catalogs</strong>' +
+      '<p class="form-help">Preset feeds are third-party channel lists; availability and viewing rights vary by region. Check provider terms and only play streams you are authorized to use.</p>' +
+      '<div class="quick-catalog-buttons">' + QUICK_CATALOG_PRESETS.map((preset) =>
+        '<button class="button button-quiet button-small" type="button" data-provider-preset="' +
+        escapeHtml(preset.id) + '"' + (preset.unavailable
+          ? ' disabled title="' + escapeHtml(preset.unavailable) + '"' : "") + '>' +
+        escapeHtml(preset.label) + '</button>').join("") + '</div>' +
+      (QUICK_CATALOG_PRESETS.find((preset) => preset.id === "plex").unavailable
+        ? '<p class="form-help">Plex preset is disabled because its circulated M3U includes an embedded Plex access token; use your own authorized feed instead.</p>'
+        : "") + '</div>' +
+      '<details class="public-source-directory form-wide" open><summary>Verified public source directory</summary>' +
+      '<div class="public-source-list">' + publicSourceRows + '</div>' +
+      '<p class="form-help">Also supported: browser-accessible M3U playlists, JSON feeds with title and URL fields, and direct HLS/MP4 media URLs. The list is curated, not exhaustive. Public listing does not guarantee that a stream is authorized, available, or playable in your region.</p></details>' +
+      '<p class="form-help form-wide">M3U entries are categorized from their group/title metadata; JSON feeds may return an array or an <code>items</code> array with title and URL fields. This imports a snapshot; re-import to check for new entries. Duplicate media URLs are skipped. The backend does not store the feed URL; the browser keeps it with parsed entries in IndexedDB for 12 hours. Imported media URLs are saved locally, and tokens embedded in URLs are used as supplied.</p>' +
       '<div class="form-actions form-wide"><button class="button button-primary" type="submit">Import catalog</button>' +
+      '<button class="button button-quiet" type="button" data-action="refresh-provider-feed">Refresh Feed</button>' +
       '<span class="form-status" role="status" aria-live="polite"></span></div></form></section>' +
       '<section class="content-section"><h2>Add one stream manually</h2>' +
       '<form id="media-form" class="node-form media-form">' +
@@ -855,51 +1181,64 @@
     };
   }
 
-  function parseM3U(content) {
+  async function parseM3U(content, onProgress) {
     const lines = content.split(/\r?\n/);
-    if (!lines.some((line) => line.trim().toUpperCase().startsWith("#EXTM3U"))) {
+    const firstLine = lines.find((line) => line.trim());
+    if (!firstLine || !firstLine.trim().toUpperCase().startsWith("#EXTM3U")) {
       throw new Error("The URL did not return a standard M3U playlist.");
     }
     const items = [];
     let skipped = 0;
     let metadata = null;
-    lines.forEach((rawLine) => {
-      const line = rawLine.trim();
-      if (!line) return;
-      if (line.toUpperCase().startsWith("#EXTINF:")) {
-        let quoted = false;
-        let comma = -1;
-        for (let i = 0; i < line.length; i += 1) {
-          if (line[i] === '"') quoted = !quoted;
-          else if (line[i] === "," && !quoted) {
-            comma = i;
-            break;
+    for (let start = 0; start < lines.length; start += M3U_PARSE_CHUNK_LINES) {
+      const end = Math.min(start + M3U_PARSE_CHUNK_LINES, lines.length);
+      for (let index = start; index < end; index += 1) {
+        const line = lines[index].trim();
+        if (!line) continue;
+        if (line.toUpperCase().startsWith("#EXTINF:")) {
+          let quoted = false;
+          let comma = -1;
+          for (let i = 0; i < line.length; i += 1) {
+            if (line[i] === '"') quoted = !quoted;
+            else if (line[i] === "," && !quoted) {
+              comma = i;
+              break;
+            }
           }
+          const header = comma >= 0 ? line.slice(0, comma) : line;
+          metadata = {
+            title: comma >= 0 ? line.slice(comma + 1).trim() : feedAttribute(header, "tvg-name"),
+            group: feedAttribute(header, "group-title"),
+            type: feedAttribute(header, "tvg-type"),
+            logo: feedAttribute(header, "tvg-logo"),
+            series: feedAttribute(header, "series")
+          };
+          continue;
         }
-        const header = comma >= 0 ? line.slice(0, comma) : line;
-        metadata = {
-          title: comma >= 0 ? line.slice(comma + 1).trim() : feedAttribute(header, "tvg-name"),
-          group: feedAttribute(header, "group-title"),
-          type: feedAttribute(header, "tvg-type"),
-          logo: feedAttribute(header, "tvg-logo"),
-          series: feedAttribute(header, "series")
-        };
-        return;
+        if (line[0] === "#" || !metadata) continue;
+        const item = normalizeFeedItem({
+          title: metadata.title,
+          url: line,
+          type: metadata.type,
+          genre: metadata.group,
+          "tvg-logo": metadata.logo,
+          series: metadata.series
+        }, metadata);
+        if (item) {
+          items.push(item);
+          if (items.length > MAX_IMPORT_ENTRIES) {
+            throw new Error("This feed exceeds the 5,000 library entry limit.");
+          }
+        } else {
+          skipped += 1;
+        }
+        metadata = null;
       }
-      if (line[0] === "#") return;
-      if (!metadata) return;
-      const item = normalizeFeedItem({
-        title: metadata.title,
-        url: line,
-        type: metadata.type,
-        genre: metadata.group,
-        "tvg-logo": metadata.logo,
-        series: metadata.series
-      }, metadata);
-      if (item) items.push(item);
-      else skipped += 1;
-      metadata = null;
-    });
+      if (end < lines.length) {
+        if (onProgress) onProgress(end, lines.length);
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
+      }
+    }
     return { items: items, skipped: skipped };
   }
 
@@ -923,10 +1262,13 @@
         skipped += 1;
         return false;
       });
+    if (items.length > MAX_IMPORT_ENTRIES) {
+      throw new Error("This feed exceeds the 5,000 library entry limit.");
+    }
     return { items: items, skipped: skipped };
   }
 
-  async function fetchProviderFeed(rawUrl) {
+  function normalizeProviderFeedUrl(rawUrl) {
     const url = safeRemoteUrl(rawUrl, true);
     if (!url) throw new Error("Enter a public HTTPS feed URL without embedded credentials.");
     const parsedUrl = new URL(url);
@@ -936,7 +1278,111 @@
         host.indexOf(":") >= 0 || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
       throw new Error("Use a public HTTPS hostname for the provider feed.");
     }
+    return url;
+  }
 
+  function openProviderFeedDatabase() {
+    if (!window.indexedDB) {
+      return Promise.reject(new Error("This browser does not support IndexedDB feed caching."));
+    }
+    if (!state.feedCacheDbPromise) {
+      const requestPromise = new Promise((resolve, reject) => {
+        const request = window.indexedDB.open(FEED_CACHE_DATABASE, 1);
+        request.onupgradeneeded = () => {
+          const database = request.result;
+          if (!database.objectStoreNames.contains(FEED_CACHE_STORE)) {
+            database.createObjectStore(FEED_CACHE_STORE, { keyPath: "url" });
+          }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(new Error(
+          "Could not open the local IndexedDB feed cache: " +
+          (request.error ? request.error.message : "unknown database error")
+        ));
+        request.onblocked = () => reject(new Error(
+          "The local feed cache is blocked by another open StreamFlow tab. Close other tabs and retry."
+        ));
+      });
+      state.feedCacheDbPromise = requestPromise.catch((error) => {
+        state.feedCacheDbPromise = null;
+        throw error;
+      });
+    }
+    return state.feedCacheDbPromise;
+  }
+
+  async function getCachedProviderFeed(url) {
+    const database = await openProviderFeedDatabase();
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction(FEED_CACHE_STORE, "readwrite");
+      const store = transaction.objectStore(FEED_CACHE_STORE);
+      let cached = null;
+      const request = store.get(url);
+      request.onsuccess = () => {
+        const record = request.result;
+        if (record && Array.isArray(record.items) &&
+            Number(record.expiresAt) > Date.now()) {
+          cached = record;
+        } else if (record) {
+          store.delete(url);
+        }
+      };
+      transaction.oncomplete = () => resolve(cached);
+      transaction.onerror = () => reject(new Error(
+        "Could not read the IndexedDB feed cache: " +
+        (transaction.error ? transaction.error.message : "unknown database error")
+      ));
+      transaction.onabort = () => reject(new Error(
+        "The IndexedDB feed cache read was interrupted."
+      ));
+    });
+  }
+
+  async function cacheProviderFeed(url, parsed) {
+    const database = await openProviderFeedDatabase();
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction(FEED_CACHE_STORE, "readwrite");
+      transaction.objectStore(FEED_CACHE_STORE).put({
+        url: url,
+        items: parsed.items,
+        skipped: parsed.skipped,
+        cachedAt: Date.now(),
+        expiresAt: Date.now() + FEED_CACHE_TTL_MS
+      });
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(new Error(
+        "Could not save this feed to IndexedDB: " +
+        (transaction.error ? transaction.error.message : "storage may be full")
+      ));
+      transaction.onabort = () => reject(new Error(
+        "Saving this feed to IndexedDB was interrupted."
+      ));
+    });
+  }
+
+  async function loadParsedProviderFeed(rawUrl, forceRefresh, onProgress) {
+    const url = normalizeProviderFeedUrl(rawUrl);
+    if (!forceRefresh) {
+      const cached = await getCachedProviderFeed(url);
+      if (cached) {
+        return {
+          items: cached.items,
+          skipped: Number(cached.skipped) || 0,
+          cacheHit: true
+        };
+      }
+    }
+    const content = await fetchProviderFeed(url);
+    const cleanContent = content.replace(/^\uFEFF/, "").trim();
+    const parsed = cleanContent.toUpperCase().startsWith("#EXTM3U")
+      ? await parseM3U(cleanContent, onProgress)
+      : parseJsonFeed(cleanContent);
+    await cacheProviderFeed(url, parsed);
+    return { items: parsed.items, skipped: parsed.skipped, cacheHit: false };
+  }
+
+  async function fetchProviderFeed(rawUrl) {
+    const url = normalizeProviderFeedUrl(rawUrl);
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 15000);
     try {
@@ -975,22 +1421,42 @@
     }
   }
 
-  async function submitProviderFeed(form) {
+  async function submitProviderFeed(form, additionalUrls, forceRefresh) {
     const fields = new FormData(form);
     const status = $(".form-status", form);
     const submit = $('button[type="submit"]', form);
+    const refresh = $('[data-action="refresh-provider-feed"]', form);
     submit.disabled = true;
-    status.textContent = "Reading provider catalog…";
+    if (refresh) refresh.disabled = true;
+    const feedUrls = [fields.get("feedUrl")].concat(additionalUrls || []).filter(Boolean);
+    const result = { items: [], skipped: 0, cachedFeeds: 0, refreshedFeeds: 0 };
     try {
-      const content = await fetchProviderFeed(fields.get("feedUrl"));
-      const cleanContent = content.replace(/^\uFEFF/, "").trim();
-      const result = cleanContent.toUpperCase().startsWith("#EXTM3U")
-        ? parseM3U(cleanContent) : parseJsonFeed(cleanContent);
+      for (let feedIndex = 0; feedIndex < feedUrls.length; feedIndex += 1) {
+        status.textContent = (forceRefresh ? "Refreshing" : "Checking local cache for") +
+          " catalog " + (feedIndex + 1) + " of " + feedUrls.length + "…";
+        const parsed = await loadParsedProviderFeed(feedUrls[feedIndex],
+          Boolean(forceRefresh), (line, total) => {
+            status.textContent = "Parsing catalog " + (feedIndex + 1) + " of " +
+              feedUrls.length + "… " + line.toLocaleString() + " / " +
+              total.toLocaleString() + " lines";
+          });
+        if (parsed.cacheHit) {
+          result.cachedFeeds += 1;
+          status.textContent = "Using cached catalog " + (feedIndex + 1) +
+            " of " + feedUrls.length + "…";
+        } else {
+          result.refreshedFeeds += 1;
+          status.textContent = "Feed " + (feedIndex + 1) + " of " +
+            feedUrls.length + " parsed and cached for 12 hours…";
+        }
+        if (parsed.items.length > MAX_IMPORT_ENTRIES - result.items.length) {
+          throw new Error("Imports are limited to 5,000 library entries.");
+        }
+        result.items.push.apply(result.items, parsed.items);
+        result.skipped += parsed.skipped;
+      }
       if (!result.items.length) {
         throw new Error("No usable direct media URLs were found in this feed.");
-      }
-      if (result.items.length > 512) {
-        throw new Error("This feed has more than the 512-item library limit.");
       }
       status.textContent = "Importing " + result.items.length + " entries…";
       const imported = await api("/api/v1/catalog/import", {
@@ -1000,23 +1466,28 @@
       state.route = "home";
       await renderPage();
       if (imported.imported === 0) {
-        showToast("No new entries; " + imported.duplicates + " were already in your library.");
+        showToast("No new entries; " + imported.duplicates +
+          " were already in your library" +
+          (forceRefresh ? ". Feed cache refreshed." : "."));
       } else {
         showToast("Imported " + imported.imported + " media entries" +
           (imported.duplicates ? "; skipped " + imported.duplicates + " duplicates" : "") +
-          (result.skipped ? "; skipped " + result.skipped + " unsupported entries." : "."));
+          (result.skipped ? "; skipped " + result.skipped + " unsupported entries" : "") +
+          (forceRefresh ? "; feed cache refreshed." : "."));
       }
     } catch (error) {
       status.textContent = error.name === "AbortError"
         ? "Provider feed request timed out after 15 seconds."
         : error.name === "TypeError"
-          ? "Feed request failed. Check the URL, browser CORS permission, and redirects."
+          ? "Your browser could not read this feed. It may lack an Access-Control-Allow-Origin (CORS) header, or be blocked by network/redirect policy. Use a CORS-enabled feed or ask the provider to allow browser access."
         : error.message;
       submit.disabled = false;
+      if (refresh) refresh.disabled = false;
     }
   }
 
   async function renderPage() {
+    resetMediaGridPagination();
     renderNavigation();
     const page = $("#page-content");
     page.innerHTML = '<div class="skeleton-grid"><span class="skeleton skeleton-hero"></span><span class="skeleton"></span><span class="skeleton"></span></div>';
@@ -1025,6 +1496,7 @@
       if (state.route === "movies" || state.route === "series" ||
           state.route === "live" || state.route === "sports") return await renderBrowse();
       if (state.route === "discover") return await renderDiscover(false);
+      if (state.route === "title") return await renderTitleDetails();
       if (state.route === "music") return await renderMusic();
       if (state.route === "providers") return renderProviderSettings();
       if (state.route === "add") return renderAddStream();
@@ -1511,6 +1983,12 @@
 
   async function search(query) {
     const box = $("#search-results");
+    if (["movies", "series", "live", "sports"].includes(state.route)) {
+      state.catalogGridSearch = query.trim();
+      const gridSearch = $("#catalog-grid-search");
+      if (gridSearch) gridSearch.value = state.catalogGridSearch;
+      renderBrowseGrid();
+    }
     if (!query.trim()) {
       box.hidden = true;
       return;
@@ -1602,6 +2080,22 @@
       event.preventDefault();
       return setRoute(target.dataset.nav);
     }
+    if (target.dataset.providerPreset) {
+      const preset = QUICK_CATALOG_PRESETS.find((item) =>
+        item.id === target.dataset.providerPreset);
+      if (!preset || preset.unavailable) return;
+      const form = $("#provider-form");
+      $('input[name="feedUrl"]', form).value = preset.url;
+      state.providerAdditionalUrls = preset.additionalUrls || [];
+      return submitProviderFeed(form, state.providerAdditionalUrls);
+    }
+    if (target.dataset.titleDetailKind && target.dataset.titleDetailId) {
+      return openTitleDetails(
+        target.dataset.titleDetailKind,
+        target.dataset.titleDetailId,
+        target.dataset.titleDetailTitle || "Selected title"
+      );
+    }
     if (target.dataset.heroDot != null) {
       return updateHero(Number(target.dataset.heroDot));
     }
@@ -1618,7 +2112,7 @@
     }
     if (target.dataset.genre != null) {
       state.genre = target.dataset.genre;
-      return renderBrowse();
+      return renderBrowseGrid();
     }
     if (target.dataset.sourceSelect) {
       const source = state.playerSources.find((item) => item.id === target.dataset.sourceSelect);
@@ -1631,6 +2125,11 @@
     if (!action) return;
     if (action === "close-player") return closePlayer();
     if (action === "close-provider-info") return closeProviderInfo();
+    if (action === "title-back") return closeTitleDetails();
+    if (action === "refresh-provider-feed") {
+      return submitProviderFeed(
+        $("#provider-form"), state.providerAdditionalUrls, true);
+    }
     if (action === "toggle-play") {
       const video = $("#stream-video");
       if (video.paused) video.play().catch(() => showToast("Playback could not start.", "error"));
@@ -1670,6 +2169,8 @@
     } else if (action === "discover-more") {
       state.discoverPage += 1;
       await renderDiscover(true);
+    } else if (action === "load-more-grid") {
+      loadMoreMediaGrid(target.dataset.gridId);
     } else if (action === "music-more") {
       state.musicOffset += 20;
       await renderMusic();
@@ -1693,7 +2194,7 @@
       renderDiscover(false);
     } else if (event.target.id === "protocol-select") {
       state.protocol = event.target.value;
-      renderBrowse();
+      renderBrowseGrid();
     } else if (event.target.id === "volume-control") {
       const video = $("#stream-video");
       if (video) video.volume = Number(event.target.value);
@@ -1704,6 +2205,14 @@
     if (event.target.id === "search-input") {
       clearTimeout(state.searchTimer);
       state.searchTimer = window.setTimeout(() => search(event.target.value), 160);
+    } else if (event.target.name === "feedUrl" && event.target.form &&
+        event.target.form.id === "provider-form") {
+      state.providerAdditionalUrls = [];
+    } else if (event.target.id === "catalog-grid-search") {
+      state.catalogGridSearch = event.target.value;
+      const globalSearch = $("#search-input");
+      if (globalSearch) globalSearch.value = event.target.value;
+      renderBrowseGrid();
     } else if (event.target.id === "seekbar") {
       const video = $("#stream-video");
       if (video && Number.isFinite(video.duration)) {
@@ -1760,6 +2269,7 @@
         status.textContent = "Enter a two-letter region code.";
         return;
       }
+      const previousToken = state.providers.tmdbToken;
       state.providers = {
         tmdbEnabled: fields.has("tmdbEnabled"),
         tmdbToken: text(fields.get("tmdbToken")).trim(),
@@ -1767,6 +2277,10 @@
         jamendoEnabled: fields.has("jamendoEnabled"),
         jamendoClientId: text(fields.get("jamendoClientId")).trim()
       };
+      if (previousToken !== state.providers.tmdbToken) {
+        state.tmdbDetailCache.clear();
+        state.tmdbAvailabilityCache.clear();
+      }
       persistProviderSettings();
       status.textContent = "Settings saved in this browser.";
       showToast("Provider settings saved.");
@@ -1774,7 +2288,7 @@
     }
     if (event.target.id === "provider-form") {
       event.preventDefault();
-      return submitProviderFeed(event.target);
+      return submitProviderFeed(event.target, state.providerAdditionalUrls);
     }
     if (event.target.id === "mount-form") {
       event.preventDefault();
@@ -1835,6 +2349,9 @@
     if (event.key === "Escape") {
       if ($("#player-modal").classList.contains("open")) closePlayer();
       if ($("#provider-info-modal").classList.contains("open")) closeProviderInfo();
+      if (state.route === "title" &&
+          !$("#player-modal").classList.contains("open") &&
+          !$("#provider-info-modal").classList.contains("open")) closeTitleDetails();
       $("#search-results").hidden = true;
       $("#notification-panel").hidden = true;
     }

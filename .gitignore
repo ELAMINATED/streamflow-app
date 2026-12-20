@@ -24,3 +24,6 @@ data/mylist.txt
 data/history.txt
 data/user_catalog.json
 data/user_catalog.json.tmp
+
+# Local presentation assets and screenshots
+_submission_assets/
