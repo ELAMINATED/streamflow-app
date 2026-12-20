@@ -1,0 +1,1 @@
+# User library is persisted locally in data/user_catalog.json. Add sources through the app.

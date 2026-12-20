@@ -1,35 +1,127 @@
-# Multi-Source Streaming Software
+# StreamFlow
 
-A 3rd-semester Data Structures & Algorithms (DSA) C++ project implementing a modular multi-source streaming engine.
+StreamFlow is a local C++17 media library and multi-source player. A
+mutex-guarded C++ backend serves a responsive HTML/CSS/JavaScript client from
+`127.0.0.1:8080`; its circular packet buffer, min-heap source router, doubly
+linked episode list, linked history stack, hash table, and prefix trie are
+implemented in the project rather than delegated to STL container types.
+The library starts empty. Add media URLs you are authorized to use through the
+app; StreamFlow does not scrape provider pages or bundle a title catalog.
 
-## Project Modules & Data Structures
+## Requirements
 
-- **Buffer Module** (`src/buffer/`): Circular Queue / Ring Buffer
-- **Routing Module** (`src/routing/`): Priority Queue (Min/Max Heap) & Graph Routing
-- **Playback Module** (`src/playback/`): Doubly Linked List & Stack
-- **Lookup Module** (`src/lookup/`): Hash Table & Trie
+- Windows 10 or later
+- MinGW-w64 g++ with C++17 support
+- Microsoft Edge or Google Chrome for app-window launch
+- VLC or ffplay is optional and used only for external-player fallback
 
-## Project Structure
+The backend vendors the single-header `cpp-httplib` v0.18.6 and
+`nlohmann/json` v3.11.3 dependencies. HLS.js v1.5.18 is bundled locally for
+browser playback.
 
-```text
-multi-source-streaming-dsa/
-├── .gitignore
-├── README.md
-└── src/
-    ├── main.cpp
-    ├── buffer/
-    │   └── PacketBuffer.h
-    ├── routing/
-    │   └── SourceRouter.h
-    ├── playback/
-    │   └── PlaybackManager.h
-    └── lookup/
-        └── StreamLookup.h
+## Build and run
+
+From the repository root:
+
+```bat
+cmd /c build.bat
+build\StreamServer.exe
 ```
 
-## Build & Run
+The server binds only to `http://127.0.0.1:8080`, opens the StreamFlow client in
+Edge or Chrome app mode when available, and falls back to the default browser.
+Press Ctrl+C in the server console to stop it cleanly. The VS Code F5 launch
+configuration runs the same build and uses the repository root as its working
+directory.
 
-```bash
-g++ -std=c++17 src/main.cpp -o streaming_engine
-./streaming_engine
-```
+## GitHub Pages
+
+The repository's GitHub Pages site is a static project overview published from
+`pages/`. GitHub Pages cannot run the C++ HTTP server, so the interactive
+StreamFlow client and its `/api/v1` endpoints still require the local server
+described above. The Pages deployment runs automatically on each push to
+`main`; it does not expose a hosted media backend or user library.
+
+## API
+
+All responses use JSON unless serving static assets.
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/api/v1/catalog` | Filter and sort indexed catalog entries |
+| POST | `/api/v1/catalog` | Add a user-owned media item and direct stream URL |
+| POST | `/api/v1/catalog/import` | Atomically import a user-provided feed batch |
+| GET | `/api/v1/catalog/trending` | Featured user-added entries |
+| GET | `/api/v1/search?q=prefix` | Trie-backed title prefix search |
+| GET | `/api/v1/media/:id` | Hash-table lookup and episode metadata |
+| GET | `/api/v1/stream/:id/sources` | Min-heap mirror order |
+| POST | `/api/v1/stream/:id/failover` | Penalize failed mirror and promote next |
+| POST | `/api/v1/stream/:id/mount` | Mount a validated HTTP(S) source |
+| GET, POST | `/api/v1/buffer/status`, `/api/v1/buffer/tick` | Circular packet-buffer state |
+| GET | `/api/v1/playback/series/:id` | Load a series' linked episode chain |
+| POST | `/api/v1/playback/step` | Step to previous/next episode |
+| GET, POST, DELETE | `/api/v1/history`, `/api/v1/history/push`, `/api/v1/history/pop` | Persistent linked-stack watch history |
+| GET, POST | `/api/v1/mylist`, `/api/v1/mylist/toggle` | Persistent bookmarks |
+| GET, POST, PATCH | `/api/v1/nodes`, `/api/v1/nodes/ping`, `/api/v1/nodes/:id` | Connector node control room |
+| GET | `/api/v1/iptv/epg` | Live channel schedule |
+| GET | `/api/v1/telemetry` | Engine, buffer, node and log telemetry |
+| POST | `/api/v1/player/open-external` | Strictly validated VLC/ffplay launch |
+| GET | `/api/v1/debug/dsa-state` | Read-only DSA snapshot for project demos |
+
+Static routes are served from `web/`; paths containing traversal components
+are rejected. The server never binds to a LAN interface.
+
+## Your library and supported media
+
+Use **Add media** to import a public HTTPS M3U playlist or JSON feed, or add a
+single stream manually. M3U `EXTINF` titles, group/type attributes, episode
+labels, and logo URLs are used when present; JSON feeds may be a top-level
+array or an object containing `items`/`streams`. feed requests run in the browser, require provider CORS permission, omit
+cookies/browser credentials, reject redirects, and are limited to 5 MB. No
+provider web pages or login portals are scraped. Tokens embedded in feed or
+media URLs are used as supplied; imported media URLs are stored locally. The
+feed URL itself is not stored. Imports are snapshots rather than live
+subscriptions; re-imports skip media URLs already in the library.
+
+The local library supports up to 512 entries across movies, series episodes,
+live TV, sports, and music. User entries and mounted mirrors are stored in
+`data/user_catalog.json`; bookmarks and playback history are stored in
+`data/mylist.txt` and `data/history.txt`. These runtime files are ignored by
+Git and remain on the machine running StreamFlow.
+
+The URL must point directly to browser-playable media, such as an HLS `.m3u8`
+manifest or a supported MP4 file. A provider's watch page (including a YouTube
+watch URL) is not a media stream URL. Browser playback also depends on the
+source permitting cross-origin requests when required. VLC or ffplay can be
+used as an explicit fallback for supported direct URLs. StreamFlow does not
+scrape provider pages, extract protected streams, or proxy media.
+
+## Optional catalogs
+
+The **Movie & TV guide** uses TMDb for title metadata, descriptions, posters,
+and regional provider availability. It is enabled by default but requires a
+TMDb API read access token, which you can enter under **Provider settings**.
+Availability is informational and links to the provider/JustWatch details; it
+does not supply a playable stream or unlock a title. StreamFlow only shows
+**Play your source** when a matching title is already in your own library.
+The interface includes the required TMDb notice and JustWatch attribution.
+
+The **Music** page can search and play Jamendo tracks after you enter a Jamendo
+API client ID. The integration requests Creative Commons non-commercial
+licensed tracks, streams the provider's audio URL directly, and displays the
+track attribution and license. It does not offer downloads. Jamendo's API
+credentials and the TMDb token are stored in this browser's local storage and
+sent directly to their respective services; they are not sent to the
+StreamFlow backend. Only enter credentials you intend to use in this browser.
+
+Both catalog integrations can be disabled or cleared in **Provider settings**.
+Direct feeds and streams remain separate from metadata and provider listings.
+Torrent/debrid scraping, DRM or paywall bypass, and protected stream extraction
+are not supported.
+
+## Team workflow
+
+The DSA workstreams use `feature/packet-buffer`, `feature/source-routing`,
+`feature/playback-history`, and `feature/stream-lookup`; the client workstream
+uses `feature/web-frontend`. Integrate each branch through review into the
+shared hybrid baseline and keep the API schema in sync with the C++ models.

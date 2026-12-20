@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#F6F7FB">
+  <title>StreamFlow — Multi-source streaming</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="sf-app-root" class="sf-app">
+    <div id="mobile-backdrop" class="mobile-backdrop"></div>
+    <aside id="sidebar" class="sidebar sf-surface">
+      <a class="brand" href="#" data-nav="home" aria-label="StreamFlow home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5.5 4.2c0-.85.95-1.35 1.65-.9l12.5 7.8c.67.42.67 1.38 0 1.8l-12.5 7.8c-.7.45-1.65-.05-1.65-.9V4.2Z" fill="currentColor"/><path d="M6 9 15 12 6 15V9Z" fill="#D9CCFF"/></svg>
+        </span>
+        <span><strong>Stream<span>Flow</span></strong><small>multi-source · c++</small></span>
+      </a>
+
+      <nav id="sidebar-nav" class="sidebar-nav" aria-label="Main navigation"></nav>
+
+      <section class="engine-card" aria-label="C++ engine telemetry">
+        <div class="engine-heading">
+          <span class="engine-dot"></span>
+          <strong>C++ Core Engine</strong>
+          <span id="ping-badge" class="ping-badge">— ms</span>
+        </div>
+        <div class="engine-stats">
+          <div><small>Sources</small><strong id="source-stat">—</strong></div>
+          <div><small>Threads</small><strong id="thread-stat">12 pool</strong></div>
+        </div>
+        <div id="sidebar-sparkline" class="sparkline" aria-label="Live throughput"></div>
+        <button class="button button-primary button-small full-width" data-nav="sources">⌁ <span>Inspect Nodes</span></button>
+      </section>
+      <div class="sidebar-footer"><span class="status-pip"></span> Local engine online <span class="mono">· 127.0.0.1</span></div>
+    </aside>
+
+    <main class="main-shell">
+      <header class="topbar sf-surface">
+        <button id="mobile-menu" class="icon-button mobile-menu" aria-label="Open navigation">☰</button>
+        <div class="search-wrap">
+          <label class="search-box sf-surface-2">
+            <span class="search-icon" aria-hidden="true">⌕</span>
+            <input id="search-input" type="search" placeholder="Search movies, series, live TV..." autocomplete="off">
+            <kbd>/</kbd>
+          </label>
+          <div id="search-results" class="search-results sf-surface" hidden></div>
+        </div>
+        <div class="topbar-actions">
+          <button id="sync-button" class="icon-button" title="Ping connected nodes" aria-label="Ping connected nodes">⟳</button>
+          <button id="theme-toggle" class="icon-button" title="Toggle light and dark theme" aria-label="Toggle theme"><span id="theme-glyph">☾</span></button>
+          <button id="notifications-button" class="icon-button notification-button" title="Recent engine events" aria-label="Recent engine events">♧<i id="notification-dot"></i></button>
+          <div id="notification-panel" class="popover sf-surface" hidden></div>
+          <span class="profile-avatar" title="User profile">U</span>
+        </div>
+      </header>
+
+      <div id="page-content" class="page-content" aria-live="polite">
+        <div class="skeleton-grid" aria-label="Loading catalog">
+          <span class="skeleton skeleton-hero"></span><span class="skeleton"></span><span class="skeleton"></span>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div id="player-modal" class="modal-backdrop" aria-hidden="true">
+    <section id="player-card" class="player-card" role="dialog" aria-modal="true" aria-label="Stream player"></section>
+  </div>
+  <div id="provider-info-modal" class="modal-backdrop" aria-hidden="true">
+    <section class="provider-info-card" role="dialog" aria-modal="true" aria-labelledby="provider-info-title">
+      <button class="player-close" data-action="close-provider-info" aria-label="Close availability">×</button>
+      <div id="provider-info-content"></div>
+    </section>
+  </div>
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
+
+  <script src="/vendor/hls.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

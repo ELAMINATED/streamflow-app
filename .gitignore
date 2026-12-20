@@ -3,6 +3,14 @@
 *.o
 *.obj
 *.out
+*.log
+.DS_Store
+
+# Local environment and package dependencies
+.env
+.env.*
+!.env.example
+node_modules/
 
 # Build directories
 build/
@@ -10,3 +18,9 @@ build/
 # IDE / Editor folders
 .vscode/
 .vs/
+
+# Runtime user state
+data/mylist.txt
+data/history.txt
+data/user_catalog.json
+data/user_catalog.json.tmp
