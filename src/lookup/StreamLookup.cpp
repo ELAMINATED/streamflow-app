@@ -80,26 +80,24 @@ MediaItem* StreamLookup::findById(const string& id) const {
     return NULL;
 }
 
-void StreamLookup::collect(TrieNode* node, MediaItem** output, int maxItems,
-                           int& count) {
-    if (node == NULL || count >= maxItems) return;
-    if (node->item != NULL) output[count++] = node->item;
-    for (int i = 0; i < 37 && count < maxItems; ++i) {
-        collect(node->children[i], output, maxItems, count);
+void StreamLookup::collect(TrieNode* node,
+                           vector<MediaItem*>& output) {
+    if (node == NULL) return;
+    if (node->item != NULL) output.push_back(node->item);
+    for (int i = 0; i < 37; ++i) {
+        collect(node->children[i], output);
     }
 }
 
-int StreamLookup::searchPrefix(const string& prefix, MediaItem** output,
-                               int maxItems) const {
+void StreamLookup::searchPrefix(const string& prefix,
+                                vector<MediaItem*>& output) const {
     string normalized = normalize(prefix);
     TrieNode* node = root;
     for (size_t i = 0; i < normalized.size(); ++i) {
         node = node->children[charIndex(normalized[i])];
-        if (node == NULL) return 0;
+        if (node == NULL) return;
     }
-    int count = 0;
-    collect(node, output, maxItems, count);
-    return count;
+    collect(node, output);
 }
 
 int StreamLookup::bucketCount() const {

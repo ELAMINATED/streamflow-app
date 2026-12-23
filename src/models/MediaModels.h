@@ -6,9 +6,7 @@
 
 using namespace std;
 
-const int MAX_MEDIA_ITEMS = 5000;
 const int MAX_MEDIA_SOURCES = 8;
-const int MAX_SERIES_EPISODES = MAX_MEDIA_ITEMS;
 
 struct MirrorSource {
     string id;

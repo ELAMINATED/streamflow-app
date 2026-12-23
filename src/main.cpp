@@ -59,8 +59,7 @@ struct BackendState {
     string routedMediaId;
     ConnectorNode nodes[MAX_NODES];
     int nodeCount;
-    string myList[MAX_MEDIA_ITEMS];
-    int myListCount;
+    vector<string> myList;
     string logs[LOG_CAPACITY];
     int logStart;
     int logCount;
@@ -69,8 +68,8 @@ struct BackendState {
     uint64_t userMediaSequence;
 
     BackendState()
-        : lookup(5003), buffer(48), router(64), nodeCount(0), myListCount(0),
-          logStart(0), logCount(0), packetSequence(0), customSourceSequence(0),
+        : lookup(5003), buffer(48), router(64), nodeCount(0), logStart(0),
+          logCount(0), packetSequence(0), customSourceSequence(0),
           userMediaSequence(0) {}
 };
 
@@ -99,6 +98,26 @@ string lower(string value) {
     transform(value.begin(), value.end(), value.begin(),
               [](unsigned char ch) { return static_cast<char>(tolower(ch)); });
     return value;
+}
+
+string detectProtocol(const string& rawUrl) {
+    string url = lower(rawUrl);
+    size_t suffix = url.find_first_of("?#");
+    if (suffix != string::npos) url.erase(suffix);
+    const auto endsWith = [&url](const string& extension) {
+        return url.size() >= extension.size() &&
+               url.compare(url.size() - extension.size(), extension.size(),
+                           extension) == 0;
+    };
+    if (endsWith(".m3u8")) return "HLS";
+    if (endsWith(".mpd")) return "DASH";
+    if (endsWith(".mp4") || endsWith(".m4v")) return "MP4";
+    if (endsWith(".webm")) return "WebM";
+    if (endsWith(".mp3") || endsWith(".m4a") || endsWith(".aac") ||
+        endsWith(".ogg") || endsWith(".opus") || endsWith(".wav")) {
+        return "Audio";
+    }
+    return "HTTP";
 }
 
 json sourceJson(const MirrorSource& source) {
@@ -225,15 +244,18 @@ void addNodeFromSource(const MirrorSource& source) {
 
 bool saveMyList() {
     ofstream output("data/mylist.txt", ios::trunc);
-    for (int i = 0; i < state.myListCount; ++i) output << state.myList[i] << '\n';
+    for (size_t i = 0; i < state.myList.size(); ++i) {
+        output << state.myList[i] << '\n';
+    }
     return output.good();
 }
 
 bool saveHistory() {
     ofstream output("data/history.txt", ios::trunc);
-    vector<HistoryEntry> entries(MAX_MEDIA_ITEMS);
-    int count =
-        state.playback.historySnapshot(entries.data(), MAX_MEDIA_ITEMS);
+    vector<HistoryEntry> entries(
+        static_cast<size_t>(state.playback.historyCount()));
+    int count = state.playback.historySnapshot(
+        entries.data(), static_cast<int>(entries.size()));
     for (int i = 0; i < count; ++i) {
         output << entries[i].mediaId << '|' << entries[i].title << '|'
                << entries[i].progressSeconds << '\n';
@@ -375,9 +397,7 @@ bool loadUserCatalog() {
             source.id = getString(sources[j], "id");
             source.name = getString(sources[j], "name");
             source.url = getString(sources[j], "url");
-            source.protocol = lower(source.url).find(".m3u8") != string::npos
-                                  ? "HLS"
-                                  : "HTTP";
+            source.protocol = detectProtocol(source.url);
             source.latencyMs = max(0, getInt(sources[j], "latencyMs", 0));
             source.online = true;
             if (source.id.empty() || source.name.empty() ||
@@ -401,33 +421,32 @@ string trimCopy(const string& value) {
 void loadPersistence() {
     ifstream myListFile("data/mylist.txt");
     string line;
-    while (getline(myListFile, line) &&
-           state.myListCount < MAX_MEDIA_ITEMS) {
+    while (getline(myListFile, line)) {
         if (state.lookup.findById(line) != NULL) {
-            state.myList[state.myListCount++] = line;
+            state.myList.push_back(line);
         }
     }
 
     ifstream historyFile("data/history.txt");
-    vector<HistoryEntry> saved(MAX_MEDIA_ITEMS);
-    int count = 0;
-    while (getline(historyFile, line) && count < MAX_MEDIA_ITEMS) {
+    vector<HistoryEntry> saved;
+    while (getline(historyFile, line)) {
+        HistoryEntry entry;
         stringstream parser(line);
         string progress;
-        if (!getline(parser, saved[count].mediaId, '|') ||
-            !getline(parser, saved[count].title, '|') ||
+        if (!getline(parser, entry.mediaId, '|') ||
+            !getline(parser, entry.title, '|') ||
             !getline(parser, progress)) {
             continue;
         }
         try {
-            saved[count].progressSeconds = stod(progress);
+            entry.progressSeconds = stod(progress);
         } catch (...) {
-            saved[count].progressSeconds = 0.0;
+            entry.progressSeconds = 0.0;
         }
-        ++count;
+        saved.push_back(entry);
     }
-    for (int i = count - 1; i >= 0; --i) {
-        state.playback.pushHistory(saved[i]);
+    for (size_t i = saved.size(); i > 0; --i) {
+        state.playback.pushHistory(saved[i - 1]);
     }
 }
 
@@ -674,7 +693,7 @@ bool buildUserMedia(const json& body, MediaItem& item, string& failure) {
     MirrorSource& source = item.sources[0];
     source.name = "User supplied source";
     source.url = url;
-    source.protocol = lower(url).find(".m3u8") != string::npos ? "HLS" : "HTTP";
+    source.protocol = detectProtocol(url);
     source.latencyMs = 0;
     source.online = true;
     item.sourceCount = 1;
@@ -694,9 +713,6 @@ void installRoutes(httplib::Server& server) {
                     }
 
                     lock_guard<mutex> lock(state.guard);
-                    if (state.catalog.size() >= MAX_MEDIA_ITEMS) {
-                        return error(response, 409, "Library item limit reached");
-                    }
                     do {
                         item.id = "USR-" + to_string(++state.userMediaSequence);
                     } while (state.lookup.findById(item.id) != NULL);
@@ -728,8 +744,7 @@ void installRoutes(httplib::Server& server) {
                     json body;
                     if (!parseJson(request, body, response)) return;
                     if (!body.contains("items") || !body["items"].is_array() ||
-                        body["items"].empty() ||
-                        body["items"].size() > MAX_MEDIA_ITEMS) {
+                        body["items"].empty()) {
                         return error(response, 400,
                                      "items must be a non-empty array of media entries");
                     }
@@ -756,36 +771,53 @@ void installRoutes(httplib::Server& server) {
                     vector<MediaItem> uniqueItems;
                     uniqueItems.reserve(imported.size());
                     size_t duplicateCount = 0;
+                    vector<string> existingUrls;
+                    for (int i = 0; i < state.catalog.size(); ++i) {
+                        const MediaItem* current = state.catalog.at(i);
+                        for (int j = 0; j < current->sourceCount; ++j) {
+                            existingUrls.push_back(current->sources[j].url);
+                        }
+                    }
+                    sort(existingUrls.begin(), existingUrls.end());
+                    vector<pair<string, size_t> > incomingUrls;
+                    incomingUrls.reserve(imported.size());
                     for (size_t i = 0; i < imported.size(); ++i) {
-                        const string& url = imported[i].sources[0].url;
-                        bool duplicate = false;
-                        for (int j = 0; j < state.catalog.size() && !duplicate; ++j) {
-                            const MediaItem* current = state.catalog.at(j);
-                            for (int k = 0; k < current->sourceCount; ++k) {
-                                if (current->sources[k].url == url) {
-                                    duplicate = true;
-                                    break;
-                                }
-                            }
-                        }
-                        for (size_t j = 0; j < uniqueItems.size() && !duplicate; ++j) {
-                            duplicate = uniqueItems[j].sources[0].url == url;
-                        }
-                        if (duplicate) {
+                        incomingUrls.push_back(
+                            make_pair(imported[i].sources[0].url, i));
+                    }
+                    sort(incomingUrls.begin(), incomingUrls.end(),
+                         [](const pair<string, size_t>& left,
+                            const pair<string, size_t>& right) {
+                             return left.first == right.first
+                                        ? left.second < right.second
+                                        : left.first < right.first;
+                         });
+                    vector<unsigned char> keep(imported.size(), 0);
+                    string previousUrl;
+                    bool hasPreviousUrl = false;
+                    for (size_t i = 0; i < incomingUrls.size(); ++i) {
+                        const string& url = incomingUrls[i].first;
+                        const bool duplicateInBatch =
+                            hasPreviousUrl && previousUrl == url;
+                        const bool duplicateInCatalog =
+                            binary_search(existingUrls.begin(),
+                                          existingUrls.end(), url);
+                        if (duplicateInBatch || duplicateInCatalog) {
                             ++duplicateCount;
                         } else {
-                            uniqueItems.push_back(imported[i]);
+                            keep[incomingUrls[i].second] = 1;
                         }
+                        previousUrl = url;
+                        hasPreviousUrl = true;
+                    }
+                    for (size_t i = 0; i < imported.size(); ++i) {
+                        if (keep[i]) uniqueItems.push_back(imported[i]);
                     }
                     if (uniqueItems.empty()) {
                         return respond(response,
                                        json{{"imported", 0},
                                             {"duplicates", duplicateCount},
                                             {"items", json::array()}});
-                    }
-                    if (state.catalog.size() + uniqueItems.size() > MAX_MEDIA_ITEMS) {
-                        return error(response, 409,
-                                     "Import exceeds the remaining library capacity");
                     }
                     uint64_t nextSequence = state.userMediaSequence;
                     for (size_t i = 0; i < uniqueItems.size(); ++i) {
@@ -844,8 +876,7 @@ void installRoutes(httplib::Server& server) {
         string sortBy = request.has_param("sort")
                             ? lower(request.get_param_value("sort"))
                             : "trending";
-        MediaItem* matches[MAX_MEDIA_ITEMS];
-        int count = 0;
+        vector<MediaItem*> matches;
         for (int i = 0; i < state.catalog.size(); ++i) {
             MediaItem* item = state.catalog.at(i);
             MediaItem* indexed = state.lookup.findById(item->id);
@@ -863,53 +894,43 @@ void installRoutes(httplib::Server& server) {
                 }
                 if (!hasProtocol) continue;
             }
-            matches[count++] = indexed;
+            matches.push_back(indexed);
         }
-        for (int i = 1; i < count; ++i) {
-            MediaItem* value = matches[i];
-            int j = i - 1;
-            while (j >= 0) {
-                bool before = false;
-                if (sortBy == "latency") {
-                    before = onlineLatency(*matches[j]) >
-                             onlineLatency(*value);
-                } else if (sortBy == "sources") {
-                    before = matches[j]->sourceCount < value->sourceCount;
-                } else if (sortBy == "rating") {
-                    before = matches[j]->rating < value->rating;
-                } else {
-                    before = matches[j]->rating < value->rating;
-                }
-                if (!before) break;
-                matches[j + 1] = matches[j];
-                --j;
-            }
-            matches[j + 1] = value;
-        }
+        sort(matches.begin(), matches.end(),
+             [&sortBy](const MediaItem* left, const MediaItem* right) {
+                 if (sortBy == "latency") {
+                     return onlineLatency(*left) < onlineLatency(*right);
+                 }
+                 if (sortBy == "sources") {
+                     return left->sourceCount > right->sourceCount;
+                 }
+                 return left->rating > right->rating;
+             });
         json items = json::array();
-        for (int i = 0; i < count; ++i) items.push_back(mediaJson(*matches[i]));
-        respond(response, json{{"items", items}, {"total", count}});
+        for (size_t i = 0; i < matches.size(); ++i) {
+            items.push_back(mediaJson(*matches[i]));
+        }
+        respond(response, json{{"items", items}, {"total", matches.size()}});
     });
 
     server.Get("/api/v1/catalog/trending",
                [](const httplib::Request&, httplib::Response& response) {
                    lock_guard<mutex> lock(state.guard);
-                   MediaItem* ranked[MAX_MEDIA_ITEMS];
-                   int count = 0;
+                   vector<MediaItem*> ranked;
                    for (int i = 0; i < state.catalog.size(); ++i) {
                        MediaItem* item = state.catalog.at(i);
-                       if (item->featured) ranked[count++] = item;
+                       if (item->featured) ranked.push_back(item);
                    }
-                   sort(ranked, ranked + count,
+                   sort(ranked.begin(), ranked.end(),
                         [](const MediaItem* left, const MediaItem* right) {
                             return left->rating > right->rating;
                         });
                    json items = json::array();
-                   for (int i = 0; i < count; ++i) {
+                   for (size_t i = 0; i < ranked.size(); ++i) {
                        items.push_back(mediaJson(*ranked[i]));
                    }
                    respond(response,
-                           json{{"featured", count > 0 ? mediaJson(*ranked[0])
+                           json{{"featured", !ranked.empty() ? mediaJson(*ranked[0])
                                                      : json(nullptr)},
                                 {"items", items}});
                });
@@ -919,13 +940,12 @@ void installRoutes(httplib::Server& server) {
         lock_guard<mutex> lock(state.guard);
         string query = request.has_param("q") ? request.get_param_value("q")
                                                : string();
-        MediaItem* found[MAX_MEDIA_ITEMS];
-        int count = query.empty()
-                        ? 0
-                        : state.lookup.searchPrefix(query, found,
-                                                    MAX_MEDIA_ITEMS);
+        vector<MediaItem*> found;
+        if (!query.empty()) state.lookup.searchPrefix(query, found);
         json items = json::array();
-        for (int i = 0; i < count; ++i) items.push_back(mediaJson(*found[i]));
+        for (size_t i = 0; i < found.size(); ++i) {
+            items.push_back(mediaJson(*found[i]));
+        }
         respond(response, json{{"items", items}, {"query", query}});
     });
 
@@ -1020,8 +1040,7 @@ void installRoutes(httplib::Server& server) {
                                 to_string(item->sourceCount + 1);
                     source.name = getString(body, "name", "Custom mounted source");
                     source.url = url;
-                    source.protocol = url.find(".m3u8") != string::npos ? "HLS"
-                                                                         : "HTTP";
+                    source.protocol = detectProtocol(url);
                     source.latencyMs = 0;
                     source.online = true;
                     ensureRouter(id);
@@ -1132,9 +1151,10 @@ void installRoutes(httplib::Server& server) {
     server.Get("/api/v1/history",
                [](const httplib::Request&, httplib::Response& response) {
                    lock_guard<mutex> lock(state.guard);
-                   vector<HistoryEntry> entries(MAX_MEDIA_ITEMS);
+                   vector<HistoryEntry> entries(
+                       static_cast<size_t>(state.playback.historyCount()));
                    int count = state.playback.historySnapshot(
-                       entries.data(), MAX_MEDIA_ITEMS);
+                       entries.data(), static_cast<int>(entries.size()));
                    json result = json::array();
                    for (int i = 0; i < count; ++i) {
                        result.push_back(
@@ -1204,7 +1224,7 @@ void installRoutes(httplib::Server& server) {
                [](const httplib::Request&, httplib::Response& response) {
                    lock_guard<mutex> lock(state.guard);
                    json items = json::array();
-                   for (int i = 0; i < state.myListCount; ++i) {
+                   for (size_t i = 0; i < state.myList.size(); ++i) {
                        MediaItem* item = state.lookup.findById(state.myList[i]);
                        if (item != NULL) items.push_back(mediaJson(*item));
                    }
@@ -1220,20 +1240,16 @@ void installRoutes(httplib::Server& server) {
                     string id = getString(body, "id");
                     MediaItem* item = state.lookup.findById(id);
                     if (item == NULL) return error(response, 404, "Media not found");
-                    int found = -1;
-                    for (int i = 0; i < state.myListCount; ++i) {
+                    size_t found = state.myList.size();
+                    for (size_t i = 0; i < state.myList.size(); ++i) {
                         if (state.myList[i] == id) found = i;
                     }
-                    bool added = found < 0;
-                    if (added && state.myListCount < MAX_MEDIA_ITEMS) {
-                        state.myList[state.myListCount++] = id;
-                    } else if (found >= 0) {
-                        for (int i = found; i + 1 < state.myListCount; ++i) {
-                            state.myList[i] = state.myList[i + 1];
-                        }
-                        --state.myListCount;
+                    bool added = found == state.myList.size();
+                    if (added) {
+                        state.myList.push_back(id);
                     } else {
-                        return error(response, 409, "My List is full");
+                        state.myList.erase(state.myList.begin() +
+                                           static_cast<ptrdiff_t>(found));
                     }
                     if (!saveMyList()) {
                         return error(response, 500, "Could not persist My List");
@@ -1241,7 +1257,7 @@ void installRoutes(httplib::Server& server) {
                     respond(response,
                             json{{"id", id},
                                  {"saved", added},
-                                 {"count", state.myListCount}});
+                                 {"count", state.myList.size()}});
                 });
 
     server.Get("/api/v1/nodes",
@@ -1441,16 +1457,18 @@ void installRoutes(httplib::Server& server) {
                    for (int i = 0; i < sourceCount; ++i) {
                        heap.push_back(sourceJson(sources[i]));
                    }
-                   vector<EpisodeEntry> episodes(MAX_SERIES_EPISODES);
+                   vector<EpisodeEntry> episodes(
+                       static_cast<size_t>(state.playback.episodeCount()));
                    int episodeCount = state.playback.episodeSnapshot(
-                       episodes.data(), MAX_SERIES_EPISODES);
+                       episodes.data(), static_cast<int>(episodes.size()));
                    json episodeChain = json::array();
                    for (int i = 0; i < episodeCount; ++i) {
                        episodeChain.push_back(episodeJson(episodes[i]));
                    }
-                   vector<HistoryEntry> history(MAX_MEDIA_ITEMS);
+                   vector<HistoryEntry> history(
+                       static_cast<size_t>(state.playback.historyCount()));
                    int historyCount = state.playback.historySnapshot(
-                       history.data(), MAX_MEDIA_ITEMS);
+                       history.data(), static_cast<int>(history.size()));
                    json stack = json::array();
                    for (int i = 0; i < historyCount; ++i) {
                        stack.push_back(json{{"id", history[i].mediaId},

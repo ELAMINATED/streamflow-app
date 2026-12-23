@@ -3,7 +3,6 @@
 
   const NAV = [
     { id: "home", label: "Home", icon: "⌂", group: "Discover" },
-    { id: "discover", label: "Movie & TV guide", icon: "◎" },
     { id: "movies", label: "Movies", icon: "▣" },
     { id: "series", label: "Series", icon: "▤" },
     { id: "live", label: "Live TV", icon: "◉", group: "Library" },
@@ -17,7 +16,6 @@
   ];
 
   const PROVIDER_SETTINGS_KEY = "streamflow_providers_v1";
-  const MAX_IMPORT_ENTRIES = 5000;
   const M3U_PARSE_CHUNK_LINES = 1000;
   const MEDIA_GRID_BATCH_SIZE = 100;
   const FEED_CACHE_DATABASE = "streamflow-provider-feeds";
@@ -140,6 +138,7 @@
     playerSources: [],
     selectedSourceId: "",
     hls: null,
+    dash: null,
     videoErrorHandler: null,
     failoverBusy: false,
     failoverCount: 0,
@@ -149,18 +148,16 @@
     lastProgress: 0,
     historyCount: 0,
     seriesEpisodes: [],
-    bufferTimer: null,
     startupTimer: null,
     heroTimer: null,
     searchTimer: null,
     telemetryTimer: null,
     providers: loadProviderSettings(),
-    discoverQuery: "",
-    discoverType: "all",
-    discoverPage: 1,
-    discoverItems: [],
+    tmdbBrowseQuery: "",
+    tmdbBrowsePage: 1,
+    tmdbBrowseItems: [],
     selectedTitle: null,
-    titleReturnRoute: "discover",
+    titleReturnRoute: "movies",
     tmdbDetailCache: new Map(),
     tmdbAvailabilityCache: new Map(),
     musicQuery: "",
@@ -194,6 +191,7 @@
     try {
       payload = await response.json();
     } catch (error) {
+      if (state.route !== requestedRoute) return;
       payload = { error: "The server returned an invalid response." };
     }
     if (!response.ok) throw new Error(payload.error || "Request failed (" + response.status + ")");
@@ -551,7 +549,7 @@
 
   function closeTitleDetails() {
     state.selectedTitle = null;
-    state.route = state.titleReturnRoute || "discover";
+    state.route = state.titleReturnRoute || "movies";
     return renderPage();
   }
 
@@ -560,8 +558,8 @@
     return "https://image.tmdb.org/t/p/w500" + path;
   }
 
-  function tmdbCard(item, index) {
-    const type = item.media_type || (state.discoverType === "all" ? "movie" : state.discoverType);
+  function tmdbCard(item, index, categoryType) {
+    const type = item.media_type || categoryType;
     if (type !== "movie" && type !== "tv") return "";
     const title = item.title || item.name || "Untitled";
     const year = text(item.release_date || item.first_air_date).slice(0, 4);
@@ -596,10 +594,12 @@
   async function renderTitleDetails() {
     const selected = state.selectedTitle;
     if (!selected || !Number.isFinite(selected.id)) {
-      state.route = "discover";
-      return renderDiscover(false);
+      state.route = "movies";
+      return renderBrowse();
     }
     const page = $("#page-content");
+    const returnRoute = NAV.find((item) => item.id === state.titleReturnRoute);
+    const backLabel = returnRoute ? returnRoute.label : "Movies";
     try {
       const details = await loadTmdbTitleDetails(selected.kind, selected.id);
       const title = details.title || details.name || selected.title;
@@ -622,7 +622,8 @@
         Number(details.vote_average) > 0 ? "TMDb " + Number(details.vote_average).toFixed(1) + "/10" : ""
       ].filter(Boolean);
       page.innerHTML = '<div class="page-transition title-detail-page">' +
-        '<button class="button button-quiet title-back-button" data-action="title-back">← Back to guide</button>' +
+        '<button class="button button-quiet title-back-button" data-action="title-back">← Back to ' +
+        escapeHtml(backLabel) + '</button>' +
         '<section class="title-detail-hero" style="' +
         (backdrop ? 'background-image:linear-gradient(90deg,var(--sf-bg) 5%,color-mix(in srgb,var(--sf-bg) 85%,transparent) 58%,transparent),url(\'' +
           escapeHtml(backdrop) + '\')' : "") + '">' +
@@ -651,75 +652,67 @@
         '</div></section></div>';
     } catch (error) {
       page.innerHTML = '<div class="page-transition"><button class="button button-quiet title-back-button" ' +
-        'data-action="title-back">← Back to guide</button><div class="empty-state">' +
+        'data-action="title-back">← Back to ' + escapeHtml(backLabel) +
+        '</button><div class="empty-state">' +
         '<strong>Could not load title details</strong>' + escapeHtml(error.message) +
         '<br><button class="button button-primary button-small" data-action="retry-view">Try again</button></div></div>';
     }
   }
 
-  async function renderDiscover(append) {
+  async function renderTmdbCategory(type, append) {
+    const region = $("#tmdb-catalog-region");
+    if (!region) return;
+    const requestedRoute = state.route;
     if (!state.providers.tmdbEnabled) {
-      $("#page-content").innerHTML = '<div class="page-transition"><div class="page-heading"><div>' +
-        '<div class="eyebrow">METADATA CATALOG</div><h1>Movie & TV guide</h1></div></div>' +
-        '<div class="empty-state"><strong>Discovery is turned off</strong><p>Turn on the optional TMDb catalog in Provider settings.</p>' +
-        '<button class="button button-primary" data-nav="providers">Provider settings</button></div></div>';
+      region.innerHTML = '<section class="content-section"><div class="section-heading">' +
+        '<div><h2>Explore ' + (type === "movie" ? "movies" : "TV shows") +
+        '</h2><p>Turn on TMDb in Provider settings to browse matching metadata here.</p></div>' +
+        '<button class="button button-quiet button-small" data-nav="providers">Provider settings</button></div></section>';
       return;
     }
     if (!state.providers.tmdbToken.trim()) {
-      $("#page-content").innerHTML = '<div class="page-transition"><div class="page-heading"><div>' +
-        '<div class="eyebrow">METADATA CATALOG</div><h1>Movie & TV guide</h1></div></div>' +
-        '<div class="empty-state"><strong>Connect TMDb to browse titles</strong><p>TMDb provides metadata and artwork, not playable streams. Add your API read token in settings.</p>' +
-        '<button class="button button-primary" data-nav="providers">Configure providers</button></div></div>';
+      region.innerHTML = '<section class="content-section"><div class="section-heading">' +
+        '<div><h2>Explore ' + (type === "movie" ? "movies" : "TV shows") +
+        '</h2><p>Add a TMDb read token in Provider settings to show descriptions and artwork in this category.</p></div>' +
+        '<button class="button button-quiet button-small" data-nav="providers">Set up metadata</button></div></section>';
       return;
     }
-
+    const page = append ? state.tmdbBrowsePage + 1 : 1;
+    const query = state.tmdbBrowseQuery.trim();
+    const endpoint = query
+      ? "search/" + type + "?query=" + encodeURIComponent(query) +
+        "&include_adult=false&page=" + page
+      : "trending/" + type + "/week?page=" + page;
     try {
-      const query = state.discoverQuery.trim();
-      const page = state.discoverPage;
-      const endpoint = query
-        ? "search/multi?query=" + encodeURIComponent(query) + "&include_adult=false&page=" + page
-        : "trending/" + (state.discoverType === "all" ? "all" : state.discoverType) +
-          "/week?page=" + page;
-      const [data, catalog] = await Promise.all([
-        tmdbRequest(endpoint),
-        api("/api/v1/catalog")
-      ]);
-      state.catalog = catalog.items || [];
-      let results = (data.results || []).filter((item) =>
-        item.media_type !== "person" && (item.media_type === "movie" || item.media_type === "tv"));
-      if (state.discoverType !== "all") {
-        results = results.filter((item) =>
-          item.media_type === state.discoverType ||
-          (!item.media_type && state.discoverType === "movie" && item.title) ||
-          (!item.media_type && state.discoverType === "tv" && item.name));
-        results = results.map((item) => Object.assign({}, item, {
-          media_type: item.media_type || state.discoverType
-        }));
-      }
-      if (append) state.discoverItems = state.discoverItems.concat(results);
-      else state.discoverItems = results;
-      const cards = state.discoverItems.map(tmdbCard).join("");
-      $("#page-content").innerHTML = '<div class="page-transition"><div class="page-heading"><div>' +
-        '<div class="eyebrow">METADATA CATALOG</div><h1>Movie & TV guide</h1>' +
-        '<div class="muted">Find titles and match them with media sources you are authorized to use.</div></div>' +
-        '<button class="button button-quiet" data-nav="providers">Provider settings</button></div>' +
-        '<form id="discover-form" class="provider-search-form"><input name="query" type="search" ' +
-        'value="' + escapeHtml(state.discoverQuery) + '" placeholder="Search movies and TV" aria-label="Search movies and TV">' +
-        '<select id="discover-type" aria-label="Title type"><option value="all" ' +
-        (state.discoverType === "all" ? "selected" : "") + '>Movies & TV</option>' +
-        '<option value="movie" ' + (state.discoverType === "movie" ? "selected" : "") +
-        '>Movies</option><option value="tv" ' + (state.discoverType === "tv" ? "selected" : "") +
-        '>TV series</option></select><button class="button button-primary">Search</button></form>' +
+      const data = await tmdbRequest(endpoint);
+      if (state.route !== requestedRoute) return;
+      const results = (data.results || []).map((item) => Object.assign({}, item, {
+        media_type: type === "tv" ? "tv" : "movie"
+      }));
+      state.tmdbBrowseItems = append
+        ? state.tmdbBrowseItems.concat(results)
+        : results;
+      state.tmdbBrowsePage = page;
+      const cards = state.tmdbBrowseItems.map((item, index) =>
+        tmdbCard(item, index, type)).join("");
+      region.innerHTML = '<section class="content-section tmdb-category-section">' +
+        '<div class="section-heading"><div><h2>Explore ' +
+        (type === "movie" ? "movies" : "TV shows") +
+        '</h2><p>Metadata and artwork from TMDb. Playback uses sources in your library.</p></div></div>' +
+        '<form id="tmdb-category-form" class="provider-search-form">' +
+        '<input name="query" type="search" value="' + escapeHtml(query) +
+        '" placeholder="Search ' + (type === "movie" ? "movies" : "TV shows") +
+        '" aria-label="Search titles">' +
+        '<button class="button button-primary button-small">Search</button></form>' +
         (cards ? '<div class="media-grid">' + cards + '</div>' :
-          '<div class="empty-state"><strong>No titles found</strong><p>Try a different search.</p></div>') +
-        (data.total_pages > page ? '<div class="provider-more"><button class="button button-quiet" data-action="discover-more">Load more</button></div>' : "") +
-        '<p class="provider-attribution">This product uses the TMDB API but is not endorsed or certified by TMDB. ' +
-        'Streaming availability is provided through TMDb and <a href="https://www.justwatch.com/" target="_blank" rel="noopener noreferrer">JustWatch</a> and links to the provider; it is not a playable stream.</p></div>';
+          '<div class="empty-state"><strong>No titles found</strong><p>Try another search.</p></div>') +
+        (data.total_pages > page ? '<div class="provider-more"><button class="button button-quiet" data-action="tmdb-category-more">Load more</button></div>' : "") +
+        '<p class="provider-attribution">This product uses the TMDB API but is not endorsed or certified by TMDB. Provider availability links to the service; it is not a playable stream.</p></section>';
     } catch (error) {
-      $("#page-content").innerHTML = '<div class="page-transition"><div class="page-heading"><div>' +
-        '<div class="eyebrow">METADATA CATALOG</div><h1>Movie & TV guide</h1></div></div>' +
-        '<div class="empty-state"><strong>Could not load TMDb</strong><p>' +
-        escapeHtml(error.message) + '</p><button class="button button-primary" data-action="retry-view">Try again</button></div></div>';
+      region.innerHTML = '<section class="content-section"><div class="section-heading"><div><h2>Explore ' +
+        (type === "movie" ? "movies" : "TV shows") +
+        '</h2><p>Could not load TMDb: ' + escapeHtml(error.message) +
+        '</p></div><button class="button button-quiet button-small" data-action="retry-view">Retry</button></div></section>';
     }
   }
 
@@ -967,14 +960,25 @@
       sortOptions + '</select></div><div class="filter-row">' + chips +
       '<select class="browse-select" id="protocol-select" aria-label="Protocol filter">' +
       '<option value="">All protocols</option><option value="hls" ' +
-      (state.protocol === "hls" ? "selected" : "") + '>HLS</option><option value="http" ' +
+      (state.protocol === "hls" ? "selected" : "") + '>HLS</option><option value="dash" ' +
+      (state.protocol === "dash" ? "selected" : "") + '>DASH</option><option value="mp4" ' +
+      (state.protocol === "mp4" ? "selected" : "") + '>MP4</option><option value="webm" ' +
+      (state.protocol === "webm" ? "selected" : "") + '>WebM</option><option value="audio" ' +
+      (state.protocol === "audio" ? "selected" : "") + '>Audio</option><option value="http" ' +
       (state.protocol === "http" ? "selected" : "") + '>HTTP</option></select></div>' +
       '<div class="catalog-grid-toolbar"><input id="catalog-grid-search" type="search" value="' +
       escapeHtml(state.catalogGridSearch) +
       '" placeholder="Search all cached titles and categories" aria-label="Search all catalog items">' +
       '<span id="catalog-grid-count" class="muted"></span></div>' +
-      '<div id="catalog-grid-region"></div>' + epg + '</div>';
+      '<div id="catalog-grid-region"></div>' + epg +
+      ((state.route === "movies" || state.route === "series")
+        ? '<div id="tmdb-catalog-region"></div>' : "") + '</div>';
     renderBrowseGrid();
+    if (state.route === "movies" || state.route === "series") {
+      state.tmdbBrowsePage = 1;
+      state.tmdbBrowseItems = [];
+      renderTmdbCategory(state.route === "movies" ? "movie" : "tv", false);
+    }
   }
 
   async function renderMyList() {
@@ -1061,7 +1065,7 @@
       '<div class="eyebrow">YOUR LIBRARY</div><h1>Add media</h1>' +
       '<div class="muted">Import a catalog feed, or add a single direct stream.</div></div></div>' +
       '<section class="content-section"><h2>Import provider catalog</h2>' +
-      '<p class="form-help">Paste a public HTTPS M3U playlist URL or JSON feed URL. Titles, types, groups, episode details, and available poster URLs are read from the feed. The provider must allow browser CORS. Imports are limited to 5,000 library entries. Parsed feeds are cached in IndexedDB for 12 hours; use Refresh Feed to bypass the cache. Provider web pages and login portals are not supported; cookies and login credentials are not used.</p>' +
+      '<p class="form-help">Paste a public HTTPS M3U playlist URL or JSON feed URL. The library has no fixed item-count limit; practical capacity depends on available memory and disk space. Very large imports can take time to parse and save. The provider must allow browser CORS. Parsed feeds are cached in IndexedDB for 12 hours; use Refresh Feed to bypass the cache. Provider web pages and login portals are not supported; cookies and login credentials are not used.</p>' +
       '<form id="provider-form" class="node-form media-form provider-form">' +
       '<label class="form-wide">Provider feed URL<input name="feedUrl" required type="url" placeholder="https://provider.example/catalog.m3u"></label>' +
       '<div class="quick-catalogs form-wide"><strong>Quick-Add Free Public Catalogs</strong>' +
@@ -1076,7 +1080,7 @@
         : "") + '</div>' +
       '<details class="public-source-directory form-wide" open><summary>Verified public source directory</summary>' +
       '<div class="public-source-list">' + publicSourceRows + '</div>' +
-      '<p class="form-help">Also supported: browser-accessible M3U playlists, JSON feeds with title and URL fields, and direct HLS/MP4 media URLs. The list is curated, not exhaustive. Public listing does not guarantee that a stream is authorized, available, or playable in your region.</p></details>' +
+      '<p class="form-help">Also supported: browser-accessible M3U playlists, JSON feeds with title and URL fields, and direct HLS, non-DRM DASH, MP4/WebM, or browser-supported audio URLs. The list is curated, not exhaustive. Public listing does not guarantee that a stream is authorized, available, or playable in your region.</p></details>' +
       '<p class="form-help form-wide">M3U entries are categorized from their group/title metadata; JSON feeds may return an array or an <code>items</code> array with title and URL fields. This imports a snapshot; re-import to check for new entries. Duplicate media URLs are skipped. The backend does not store the feed URL; the browser keeps it with parsed entries in IndexedDB for 12 hours. Imported media URLs are saved locally, and tokens embedded in URLs are used as supplied.</p>' +
       '<div class="form-actions form-wide"><button class="button button-primary" type="submit">Import catalog</button>' +
       '<button class="button button-quiet" type="button" data-action="refresh-provider-feed">Refresh Feed</button>' +
@@ -1085,7 +1089,7 @@
       '<form id="media-form" class="node-form media-form">' +
       '<label>Title<input name="title" required maxlength="160" placeholder="A name for this stream"></label>' +
       '<label>Direct media URL<input name="url" required type="url" placeholder="https://example.org/video.m3u8"></label>' +
-      '<p class="form-help">Use a direct browser-playable media URL (for example, an HLS .m3u8 manifest or a supported MP4 file). Watch-page URLs such as YouTube links are not direct media streams.</p>' +
+      '<p class="form-help">Use a direct media URL: HLS (.m3u8), non-DRM DASH (.mpd), MP4/WebM, or browser-supported audio. Plex and other watch-page links require their own sign-in/player; for in-app playback use an authorized direct-play URL from your server. StreamFlow does not extract protected or login-only streams.</p>' +
       '<label>Type<select name="type"><option value="movie">Movie</option><option value="series">Series episode</option><option value="live">Live TV</option><option value="sports">Sports</option><option value="music">Music</option></select></label>' +
       '<div class="episode-fields" hidden><label>Series name<input name="seriesId" maxlength="160" placeholder="Optional grouping name"></label>' +
       '<label>Season<input name="season" type="number" min="0" max="999" value="1"></label>' +
@@ -1226,9 +1230,6 @@
         }, metadata);
         if (item) {
           items.push(item);
-          if (items.length > MAX_IMPORT_ENTRIES) {
-            throw new Error("This feed exceeds the 5,000 library entry limit.");
-          }
         } else {
           skipped += 1;
         }
@@ -1262,9 +1263,6 @@
         skipped += 1;
         return false;
       });
-    if (items.length > MAX_IMPORT_ENTRIES) {
-      throw new Error("This feed exceeds the 5,000 library entry limit.");
-    }
     return { items: items, skipped: skipped };
   }
 
@@ -1449,9 +1447,6 @@
           status.textContent = "Feed " + (feedIndex + 1) + " of " +
             feedUrls.length + " parsed and cached for 12 hours…";
         }
-        if (parsed.items.length > MAX_IMPORT_ENTRIES - result.items.length) {
-          throw new Error("Imports are limited to 5,000 library entries.");
-        }
         result.items.push.apply(result.items, parsed.items);
         result.skipped += parsed.skipped;
       }
@@ -1495,7 +1490,6 @@
       if (state.route === "home") return await renderHome();
       if (state.route === "movies" || state.route === "series" ||
           state.route === "live" || state.route === "sports") return await renderBrowse();
-      if (state.route === "discover") return await renderDiscover(false);
       if (state.route === "title") return await renderTitleDetails();
       if (state.route === "music") return await renderMusic();
       if (state.route === "providers") return renderProviderSettings();
@@ -1511,29 +1505,61 @@
 
   function setRoute(route) {
     if (!["home", "movies", "series", "live", "sports", "music", "add",
-      "discover", "providers", "sources", "mylist", "history"].includes(route)) {
+      "providers", "sources", "mylist", "history"].includes(route)) {
       return;
     }
     state.route = route;
     state.genre = "";
     state.protocol = "";
+    state.tmdbBrowseQuery = "";
+    state.tmdbBrowsePage = 1;
+    state.tmdbBrowseItems = [];
     const sidebar = $("#sidebar");
     sidebar.classList.remove("mobile-open");
     $("#mobile-backdrop").classList.remove("open");
     renderPage();
   }
 
-  function formatTime(seconds) {
-    const value = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
-    const minutes = Math.floor(value / 60);
-    const remainder = Math.floor(value % 60);
-    return minutes + ":" + String(remainder).padStart(2, "0");
+  function hasDirectMediaExtension(url) {
+    try {
+      return /\.(m3u8|mpd|mp4|m4v|webm|ogv|mp3|m4a|aac|ogg|opus|wav)$/i
+        .test(new URL(url).pathname);
+    } catch (_) {
+      return false;
+    }
   }
 
-  function showPlayerBanner(message, withVlc) {
+  function isAudioSource(source) {
+    if (text(source.protocol).toLowerCase() === "audio") return true;
+    try {
+      return /\.(mp3|m4a|aac|ogg|opus|wav)$/i.test(new URL(source.url).pathname);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isPlexWatchPage(url) {
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      return (host === "plex.tv" || host.endsWith(".plex.tv")) &&
+        !hasDirectMediaExtension(url);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function streamFormat(source) {
+    const protocol = text(source.protocol).toLowerCase();
+    if (protocol === "hls" || /\.m3u8$/i.test(new URL(source.url).pathname)) return "hls";
+    if (protocol === "dash" || /\.mpd$/i.test(new URL(source.url).pathname)) return "dash";
+    return "native";
+  }
+
+  function showPlayerBanner(message, withVlc, withOpenSource) {
     const banner = $("#player-banner");
     if (!banner) return;
     banner.innerHTML = '<span>' + escapeHtml(message) + '</span>' +
+      (withOpenSource ? '<button data-action="open-source">Open source page</button>' : "") +
       (withVlc ? '<button data-action="open-vlc">Open in VLC</button>' : "");
     banner.classList.add("show");
   }
@@ -1550,8 +1576,8 @@
         escapeHtml(source.id) + '" ' + (!source.online ? "disabled" : "") +
         '><span class="source-name">' + escapeHtml(source.name) +
         '</span><span class="source-meta">' + escapeHtml(source.protocol) +
-        ' · ' + (source.online ? "online" : "offline") + '</span></button><span class="source-latency">' +
-        Number(source.latencyMs || 0) + ' ms</span></div>';
+        ' · ' + (source.online ? "available" : "unavailable") +
+        '</span></button></div>';
     }).join("") || '<div class="subtle" style="padding:10px">No mirrors returned.</div>';
   }
 
@@ -1560,36 +1586,30 @@
     if (!item) return;
     const episodeIndex = state.seriesEpisodes.findIndex((episode) => episode.id === item.id);
     const isSeries = state.seriesEpisodes.length > 0;
+    const selectedSource = state.playerSources.find((source) =>
+      source.id === state.selectedSourceId);
+    const isAudio = item.type === "music" ||
+      (selectedSource && isAudioSource(selectedSource));
+    const mediaElement = isAudio ? "audio" : "video";
     $("#player-card").innerHTML = '<div class="player-head"><div><h2>' +
       escapeHtml(item.title) + '</h2><small>' + escapeHtml(item.genre) + ' · ' +
       escapeHtml(item.year) + ' · ' + escapeHtml(item.resolution || "HD") +
       '</small></div><button class="player-close" data-action="close-player" aria-label="Close player">×</button></div>' +
-      '<div class="player-layout"><div><div class="video-stage"><video id="stream-video" playsinline preload="auto"></video>' +
+      '<div class="player-layout"><div><div class="video-stage"><' + mediaElement +
+      ' id="stream-video" controls playsinline preload="metadata"></' + mediaElement + '>' +
       '<div id="buffer-overlay" class="buffer-overlay"><span class="spinner"></span></div>' +
       '<div id="player-banner" class="player-banner"><span></span></div></div>' +
-      '<div class="player-controls"><input id="seekbar" class="seekbar" type="range" min="0" max="1000" value="0" aria-label="Seek video">' +
-      '<div class="control-row"><button data-action="toggle-play" aria-label="Play or pause">▶</button>' +
-      '<button data-action="toggle-mute" aria-label="Mute or unmute">◖</button>' +
-      '<input id="volume-control" type="range" min="0" max="1" step=".05" value=".8" aria-label="Volume">' +
-      '<span id="time-readout" class="time-readout">0:00 / 0:00</span><span class="control-spacer"></span>' +
-      '<button data-action="toggle-cc" aria-label="Toggle captions">CC</button>' +
-      '<button data-action="fullscreen" aria-label="Fullscreen">⛶</button></div>' +
-      '<div class="telemetry-pills"><span class="telemetry-pill">Buffer <strong id="buffer-value">0%</strong></span>' +
-      '<span class="telemetry-pill">Dropped <strong id="dropped-value">0</strong></span>' +
-      '<span class="telemetry-pill">Quality <strong id="quality-value">' +
-      escapeHtml(item.resolution || "Auto") + '</strong></span>' +
-      '<span class="telemetry-pill">Mirror RTT <strong id="source-rtt">— ms</strong></span></div>' +
       '<div class="player-actions">' +
       '<button data-action="prev-episode" ' + (!isSeries || episodeIndex <= 0 ? "disabled" : "") + '>← Prev Ep</button>' +
       '<button data-action="next-episode" ' + (!isSeries || episodeIndex >= state.seriesEpisodes.length - 1 ? "disabled" : "") + '>Next Ep →</button>' +
       '<button data-action="history-back" ' + (!state.historyCount ? "disabled" : "") + '>↶ Back to Previous</button>' +
-      '<button data-action="simulate-failover">Simulate Node Drop (Auto-Failover)</button>' +
+      '<button data-action="open-source">Open source page</button>' +
       '<button data-action="open-vlc">Open in VLC</button></div></div>' +
-      '<aside class="source-rail"><div class="source-rail-head"><span>Multi-source rail</span><small>MIN-HEAP</small></div>' +
+      '<aside class="source-rail"><div class="source-rail-head"><span>Choose a source</span></div>' +
       '<div id="source-list" class="source-list"></div>' +
-      '<form id="mount-form" class="mount-form"><label>Mount Custom Stream URL</label>' +
-      '<input name="url" type="url" required placeholder="https://example.net/live.m3u8">' +
-      '<button class="button button-primary button-small">Mount and play</button></form></aside></div>';
+      '<form id="mount-form" class="mount-form"><label>Add another direct stream URL</label>' +
+      '<input name="url" type="url" required placeholder="https://example.net/video.m3u8">' +
+      '<button class="button button-primary button-small">Add source</button></form></aside></div>';
 
     $("#player-modal").classList.add("open");
     $("#player-modal").setAttribute("aria-hidden", "false");
@@ -1663,20 +1683,10 @@
 
   function attachVideoEvents() {
     const video = $("#stream-video");
-    video.addEventListener("play", () => {
-      const button = $('[data-action="toggle-play"]');
-      if (button) button.textContent = "Ⅱ";
-    });
-    video.addEventListener("pause", () => {
-      const button = $('[data-action="toggle-play"]');
-      if (button) button.textContent = "▶";
-    });
     video.addEventListener("canplay", () => {
       clearStartupTimer();
       $("#buffer-overlay").classList.remove("show");
       $("#player-banner").classList.remove("show");
-      const rtt = state.playerSources.find((source) => source.id === state.selectedSourceId);
-      $("#source-rtt").textContent = (rtt ? rtt.latencyMs : "—") + " ms";
     });
     video.addEventListener("playing", () => {
       clearStartupTimer();
@@ -1686,39 +1696,27 @@
     video.addEventListener("waiting", () => {
       if (!video.paused) $("#buffer-overlay").classList.add("show");
     });
-    video.addEventListener("timeupdate", updatePlayerTime);
-    video.addEventListener("progress", updateBufferPill);
-    video.addEventListener("durationchange", updatePlayerTime);
-  }
-
-  function updatePlayerTime() {
-    const video = $("#stream-video");
-    if (!video) return;
-    state.playerTime = video.currentTime || 0;
-    const duration = Number.isFinite(video.duration) ? video.duration : 0;
-    const seek = $("#seekbar");
-    if (seek && duration > 0) seek.value = String(Math.round(video.currentTime / duration * 1000));
-    const readout = $("#time-readout");
-    if (readout) readout.textContent = formatTime(video.currentTime) + " / " + formatTime(duration);
-    if (state.playerMedia) state.lastPlayed = state.playerMedia;
-    state.lastProgress = state.playerTime;
-  }
-
-  function updateBufferPill() {
-    const video = $("#stream-video");
-    const value = $("#buffer-value");
-    if (!video || !value || !video.duration || !video.buffered.length) return;
-    const bufferedEnd = video.buffered.end(video.buffered.length - 1);
-    value.textContent = Math.min(100, Math.round(bufferedEnd / video.duration * 100)) + "%";
   }
 
   function mountPlayerSource(source, resumeAt) {
     const video = $("#stream-video");
     if (!video) return;
+    if (isPlexWatchPage(source.url)) {
+      showPlayerBanner(
+        "This is a Plex watch page, not a direct media stream. Open it in Plex while signed in, or add an authorized direct-play URL from your Plex server.",
+        false,
+        true
+      );
+      return;
+    }
     clearStartupTimer();
     if (state.hls) {
       state.hls.destroy();
       state.hls = null;
+    }
+    if (state.dash) {
+      state.dash.reset();
+      state.dash = null;
     }
     state.selectedSourceId = source.id;
     if (state.videoErrorHandler) {
@@ -1727,19 +1725,24 @@
     state.videoErrorHandler = () => {
       if (state.selectedSourceId !== source.id) return;
       $("#buffer-overlay").classList.remove("show");
-      triggerFailover("The selected source returned a playback error.");
+      const code = video.error ? video.error.code : 0;
+      const reason = code === 2
+        ? "Network error: the host may be unreachable or block browser requests (CORS)."
+        : code === 3
+          ? "The browser could not decode this media. Its codec may not be supported."
+          : code === 4
+            ? "This URL is not a browser-playable media file or manifest."
+            : "The selected source returned a playback error.";
+      triggerFailover(reason);
     };
     video.addEventListener("error", state.videoErrorHandler);
     renderSourceRail();
-    $("#quality-value").textContent = (state.playerMedia.resolution || "Auto") +
-      (source.protocol ? " · " + source.protocol : "");
     $("#buffer-overlay").classList.add("show");
     $("#player-banner").classList.remove("show");
     video.pause();
     video.removeAttribute("src");
     video.load();
     const url = source.url;
-    const isHls = /\.m3u8(?:[?#]|$)/i.test(url) || String(source.protocol).toLowerCase() === "hls";
     const restoreAndPlay = () => {
       if (resumeAt > 0 && Number.isFinite(video.duration)) {
         try { video.currentTime = Math.min(resumeAt, Math.max(0, video.duration - 1)); } catch (_) {}
@@ -1751,22 +1754,32 @@
     };
     video.addEventListener("loadedmetadata", restoreAndPlay, { once: true });
 
-    if (isHls && window.Hls && window.Hls.isSupported()) {
+    const format = streamFormat(source);
+    if (format === "hls" && window.Hls && window.Hls.isSupported()) {
       state.hls = new window.Hls({ enableWorker: true, lowLatencyMode: true });
       state.hls.on(window.Hls.Events.ERROR, function (_event, data) {
         if (state.selectedSourceId === source.id && data && data.fatal) {
-          triggerFailover("HLS reported a fatal " + (data.type || "stream") + " error.");
+          const reason = data.type === window.Hls.ErrorTypes.NETWORK_ERROR
+            ? "The HLS playlist or a media segment could not be fetched; check the source URL and CORS policy."
+            : data.type === window.Hls.ErrorTypes.MEDIA_ERROR
+              ? "The browser could not decode this HLS media; its codec may not be supported."
+              : "The HLS source returned an unrecoverable playback error.";
+          triggerFailover(reason);
         }
       });
       state.hls.loadSource(url);
       state.hls.attachMedia(video);
-    } else if (isHls && video.canPlayType("application/vnd.apple.mpegurl")) {
+    } else if (format === "hls" && video.canPlayType("application/vnd.apple.mpegurl")) {
       video.src = url;
       video.load();
-    } else if (isHls) {
+    } else if (format === "hls") {
       $("#buffer-overlay").classList.remove("show");
-      showPlayerBanner("This browser cannot play HLS directly. Try another mirror or open this stream in VLC.", true);
+      showPlayerBanner("This browser cannot play HLS. Try another source or open it in VLC.", true, true);
       return;
+    } else if (format === "dash" && window.dashjs &&
+        typeof window.dashjs.MediaPlayer === "function") {
+      state.dash = window.dashjs.MediaPlayer().create();
+      state.dash.initialize(video, url, false);
     } else {
       video.src = url;
       video.load();
@@ -1774,16 +1787,9 @@
 
     state.startupTimer = window.setTimeout(() => {
       if (video.readyState < 2) {
-        triggerFailover("This source did not become playable within 5 seconds.");
+        triggerFailover("This source did not become playable. Check its URL, browser support, and CORS policy.");
       }
-    }, 5000);
-    if (state.bufferTimer) clearInterval(state.bufferTimer);
-    state.bufferTimer = window.setInterval(() => {
-      if (video && !video.paused) {
-        api("/api/v1/buffer/tick", { method: "POST", body: { bytes: 65536 } })
-          .catch(() => {});
-      }
-    }, 2500);
+    }, 12000);
   }
 
   async function refreshSourceRail() {
@@ -1830,11 +1836,13 @@
 
   function releasePlayerResources() {
     clearStartupTimer();
-    if (state.bufferTimer) clearInterval(state.bufferTimer);
-    state.bufferTimer = null;
     if (state.hls) {
       state.hls.destroy();
       state.hls = null;
+    }
+    if (state.dash) {
+      state.dash.reset();
+      state.dash = null;
     }
     const video = $("#stream-video");
     if (video) {
@@ -1893,11 +1901,13 @@
       video.load();
     }
     clearStartupTimer();
-    if (state.bufferTimer) clearInterval(state.bufferTimer);
-    state.bufferTimer = null;
     if (state.hls) {
       state.hls.destroy();
       state.hls = null;
+    }
+    if (state.dash) {
+      state.dash.reset();
+      state.dash = null;
     }
     $("#player-modal").classList.remove("open");
     $("#player-modal").setAttribute("aria-hidden", "true");
@@ -2126,35 +2136,18 @@
     if (action === "close-player") return closePlayer();
     if (action === "close-provider-info") return closeProviderInfo();
     if (action === "title-back") return closeTitleDetails();
+    if (action === "open-source") {
+      const source = state.playerSources.find((item) =>
+        item.id === state.selectedSourceId);
+      if (!source) return showPlayerBanner("Select a source first.", false);
+      window.open(source.url, "_blank", "noopener,noreferrer");
+      return;
+    }
     if (action === "refresh-provider-feed") {
       return submitProviderFeed(
         $("#provider-form"), state.providerAdditionalUrls, true);
     }
-    if (action === "toggle-play") {
-      const video = $("#stream-video");
-      if (video.paused) video.play().catch(() => showToast("Playback could not start.", "error"));
-      else video.pause();
-    } else if (action === "toggle-mute") {
-      const video = $("#stream-video");
-      video.muted = !video.muted;
-      target.textContent = video.muted ? "◌" : "◖";
-    } else if (action === "fullscreen") {
-      const video = $("#stream-video");
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-      else video.requestFullscreen().catch(() => {});
-    } else if (action === "toggle-cc") {
-      const video = $("#stream-video");
-      let showing = false;
-      for (let i = 0; i < video.textTracks.length; ++i) {
-        const track = video.textTracks[i];
-        track.mode = track.mode === "showing" ? "hidden" : "showing";
-        showing = track.mode === "showing";
-      }
-      target.classList.toggle("active", showing);
-      if (!video.textTracks.length) showToast("No caption track is available for this source.");
-    } else if (action === "simulate-failover") {
-      await triggerFailover("Manual node-drop simulation requested.");
-    } else if (action === "open-vlc") {
+    if (action === "open-vlc") {
       await openExternalPlayer();
     } else if (action === "history-back") {
       await goBackInHistory();
@@ -2166,9 +2159,8 @@
       await pingNodes();
     } else if (action === "retry-view") {
       await renderPage();
-    } else if (action === "discover-more") {
-      state.discoverPage += 1;
-      await renderDiscover(true);
+    } else if (action === "tmdb-category-more") {
+      await renderTmdbCategory(state.route === "series" ? "tv" : "movie", true);
     } else if (action === "load-more-grid") {
       loadMoreMediaGrid(target.dataset.gridId);
     } else if (action === "music-more") {
@@ -2187,17 +2179,9 @@
     if (event.target.id === "sort-select") {
       state.sort = event.target.value;
       renderBrowse();
-    } else if (event.target.id === "discover-type") {
-      state.discoverType = event.target.value;
-      state.discoverPage = 1;
-      state.discoverItems = [];
-      renderDiscover(false);
     } else if (event.target.id === "protocol-select") {
       state.protocol = event.target.value;
       renderBrowseGrid();
-    } else if (event.target.id === "volume-control") {
-      const video = $("#stream-video");
-      if (video) video.volume = Number(event.target.value);
     }
   });
 
@@ -2213,11 +2197,6 @@
       const globalSearch = $("#search-input");
       if (globalSearch) globalSearch.value = event.target.value;
       renderBrowseGrid();
-    } else if (event.target.id === "seekbar") {
-      const video = $("#stream-video");
-      if (video && Number.isFinite(video.duration)) {
-        video.currentTime = video.duration * Number(event.target.value) / 1000;
-      }
     }
   });
 
@@ -2246,12 +2225,12 @@
   }, true);
 
   document.addEventListener("submit", (event) => {
-    if (event.target.id === "discover-form") {
+    if (event.target.id === "tmdb-category-form") {
       event.preventDefault();
-      state.discoverQuery = new FormData(event.target).get("query").trim();
-      state.discoverPage = 1;
-      state.discoverItems = [];
-      return renderDiscover(false);
+      state.tmdbBrowseQuery = new FormData(event.target).get("query").trim();
+      state.tmdbBrowsePage = 1;
+      state.tmdbBrowseItems = [];
+      return renderTmdbCategory(state.route === "series" ? "tv" : "movie", false);
     }
     if (event.target.id === "music-search-form") {
       event.preventDefault();

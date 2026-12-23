@@ -17,29 +17,29 @@ third-party media: browsers stream directly from a selected source URL.
   studio shell, Tailwind runtime dependency, DirectX UI, or embedded VLC.
 - Custom implementations provide a circular queue, min-heap, doubly linked
   episode list, linked history stack, chained hash table, and title prefix trie.
-- The HTML5 video element handles MP4 and HLS.js handles HLS where native HLS
-  is unavailable. External VLC/ffplay is an explicit fallback.
+- Native browser media handles progressive video/audio; bundled HLS.js and
+  dash.js handle HLS and non-DRM DASH. External VLC/ffplay is an explicit
+  fallback.
 
 ## 3. Functional requirements
 
 The client provides Home, Movies, Series, Live TV/EPG, Sports, Music, Add a
-Stream, Movie & TV Guide, Provider Settings, Source Status, My List, and History routes; text search; catalog
+Stream, Provider Settings, Source Status, My List, and History routes; text search; catalog
 filters; light/dark theme persistence; live telemetry; and responsive
 navigation. The user-owned library starts empty and contains no bundled titles
-or generated title artwork. User-added posters are optional; the separate
-metadata guide displays artwork returned by its enabled provider.
+or generated title artwork. User-added posters are optional; Movie and Series
+categories can show metadata artwork returned by the enabled provider.
 
-The optional TMDb metadata catalog is enabled by default and requires a
-user-supplied API read token. It displays metadata, descriptions and provider
-availability; it does not provide direct playable media. Regional availability
+Optional TMDb metadata is integrated into the existing Movies and Series
+categories; there is no separate guide route. It requires a user-supplied API
+read token and displays descriptions, artwork, title details, and provider
+availability without providing direct playable media. Regional availability
 links are attributed to TMDb/JustWatch. A **Play** action is shown only when a
-matching direct source already exists in the user's library.
-Selecting a guide title opens an on-demand detail page with metadata, cast,
-genres, and an explicit regional-availability action. Title details and
-availability responses are cached in browser memory per session; the catalog
-does not issue detail requests for every displayed card. The integration uses
-TMDb rather than IMDb. IMDb Graph API access requires an approved AWS Data
-Exchange subscription and credentials and is not configured by this client.
+matching direct source already exists in the user's library. Title details and
+availability are loaded on demand and cached in browser memory per session.
+The integration uses TMDb rather than IMDb. IMDb Graph API access requires an
+approved AWS Data Exchange subscription and credentials and is not configured
+by this client.
 
 The optional Jamendo catalog provides search and direct browser audio playback
 for Creative Commons non-commercial tracks, requiring a user-supplied client
@@ -53,10 +53,12 @@ Users can add a single item manually or import a public HTTPS M3U playlist or
 JSON catalog feed. The browser reads the feed and sends its entries to the
 local backend; provider CORS permission is required, browser cookies and login
 credentials are omitted,
-redirects are rejected, and feed size is limited to 5 MB. M3U group/type
+redirects are rejected, and each feed response is limited to 5 MB to bound
+browser memory use. M3U group/type
 metadata, episode labels, and logo URLs are used when present. JSON feeds are
 top-level arrays or objects containing `items`/`streams`. Imports are
-snapshots, idempotent by direct media URL, and limited to 5,000 library entries.
+snapshots, idempotent by direct media URL, and have no fixed item-count cap;
+available memory and disk space are the practical limits.
 M3U parsing yields between line batches so large playlists do not monopolize
 the browser UI. The importer reads `tvg-logo` posters and `group-title`
 categories and reports browser CORS failures with guidance.
@@ -68,7 +70,9 @@ Commons direct-media sources and the existing Jamendo and TMDb integrations.
 The Plex preset is disabled unless the user supplies an authorized feed,
 because a public playlist inspected for this integration embedded an access
 token. Compatible source types also include browser-readable M3U and JSON
-catalogs and direct HLS/MP4 media URLs.
+catalogs and direct HLS, non-DRM DASH, MP4/WebM, and browser-supported audio
+URLs. Plex/provider watch pages still require the provider's own login/player;
+use an authorized direct-play URL for in-app playback.
 Normalized feed entries are cached in IndexedDB by feed URL for 12 hours;
 **Refresh Feed** bypasses the cache. Library grids render 100 items initially
 and append another 100 when an IntersectionObserver sentinel approaches the
@@ -122,8 +126,9 @@ only safe HTTP(S) URLs and launch no shell command.
 ## 4. Data and DSA constraints
 
 `data/catalog.txt` contains no seeded titles; user entries are stored in the
-ignored local file `data/user_catalog.json`. The backend limits the library
-to `MAX_MEDIA_ITEMS` and each item to `MAX_MEDIA_SOURCES`. Core DSA modules use
+ignored local file `data/user_catalog.json`. The backend dynamically grows
+the catalog without a fixed item-count cap and each item can store up to
+`MAX_MEDIA_SOURCES` mirrors. Core DSA modules use
 custom nodes, pointers, manual index arithmetic, and explicit cleanup; STL
 priority queues, queues, lists, stacks, and unordered maps are not used in
 those modules.

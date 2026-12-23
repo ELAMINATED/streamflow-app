@@ -16,8 +16,8 @@ app; StreamFlow does not scrape provider pages or bundle a title catalog.
 - VLC or ffplay is optional and used only for external-player fallback
 
 The backend vendors the single-header `cpp-httplib` v0.18.6 and
-`nlohmann/json` v3.11.3 dependencies. HLS.js v1.5.18 is bundled locally for
-browser playback.
+`nlohmann/json` v3.11.3 dependencies. HLS.js v1.5.18 and dash.js 5.3.0 are
+bundled locally for browser playback.
 
 ## Build and run
 
@@ -103,34 +103,37 @@ snapshot. Library grids render 100 cards at a time and append more through an
 intersection sentinel. Search and category filters run against the full loaded
 catalog before the visible slice is reset, and poster/logo images load lazily.
 
-The local library supports up to 5,000 entries across movies, series episodes,
-live TV, sports, and music. User entries and mounted mirrors are stored in
+The local library has no fixed item-count cap across movies, series episodes,
+live TV, sports, and music; practical capacity depends on available memory and
+disk space. User entries and mounted mirrors are stored in
 `data/user_catalog.json`; bookmarks and playback history are stored in
 `data/mylist.txt` and `data/history.txt`. These runtime files are ignored by
 Git and remain on the machine running StreamFlow.
 
-The URL must point directly to browser-playable media, such as an HLS `.m3u8`
-manifest or a supported MP4 file. A provider's watch page (including a YouTube
-watch URL) is not a media stream URL. Browser playback also depends on the
-source permitting cross-origin requests when required. VLC or ffplay can be
-used as an explicit fallback for supported direct URLs. StreamFlow does not
-scrape provider pages, extract protected streams, or proxy media.
+The URL must point directly to browser-playable media: HLS `.m3u8`, non-DRM
+DASH `.mpd`, MP4/WebM, or browser-supported audio. HLS.js and dash.js are
+bundled locally; other direct files use native browser playback. A Plex or
+other provider watch page is not a media stream URL and may require the
+provider's own login/player. For in-app playback, use a direct-play URL from a
+Plex server you are authorized to access; StreamFlow can open a provider page
+in the browser but does not extract authenticated links or reuse provider
+cookies. Browser playback also depends on the source permitting cross-origin
+requests when required. VLC or ffplay can be used as an explicit fallback for
+supported direct URLs. StreamFlow does not scrape provider pages, extract
+protected streams, or proxy media.
 
-## Optional catalogs
+## Metadata and music integrations
 
-The **Movie & TV guide** uses TMDb for title metadata, descriptions, posters,
-and regional provider availability. It is enabled by default but requires a
-TMDb API read access token, which you can enter under **Provider settings**.
-Availability is informational and links to the provider/JustWatch details; it
-does not supply a playable stream or unlock a title. StreamFlow only shows
-**Play your source** when a matching title is already in your own library.
-Selecting a guide title opens an on-demand details page with description,
-genres, cast, and optional regional availability. Details and availability are
-cached in browser memory during the session; title details are not loaded for
-every catalog card. The interface includes the required TMDb notice and
-JustWatch attribution. The current integration uses TMDb, not IMDb. IMDb's
-Graph API requires an approved AWS Data Exchange subscription and credentials;
-it is not configured in StreamFlow ([IMDb access requirements](https://data.imdb.com/documentation/api-documentation/getting-access/)).
+TMDb metadata is integrated into the existing **Movies** and **Series**
+categories; there is no separate movie/TV guide section. It can provide
+descriptions, posters, and title details after you enter a TMDb API read token
+in **Provider settings**. Availability is informational and links to provider
+details; it does not supply a playable stream or unlock a title. **Play** is
+available only when a matching direct source is already in your library.
+Details and availability are loaded on demand, with TMDb/JustWatch attribution.
+The integration uses TMDb, not IMDb. IMDb's Graph API requires an approved AWS
+Data Exchange subscription and credentials; it is not configured in StreamFlow
+([IMDb access requirements](https://data.imdb.com/documentation/api-documentation/getting-access/)).
 
 The **Music** page can search and play Jamendo tracks after you enter a Jamendo
 API client ID. The integration requests Creative Commons non-commercial

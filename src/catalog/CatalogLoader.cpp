@@ -6,7 +6,7 @@
 using namespace std;
 
 CatalogLoader::CatalogLoader() : items(NULL), count(0), capacity(0) {
-    ensureCapacity(MAX_MEDIA_ITEMS);
+    ensureCapacity(16);
 }
 
 CatalogLoader::~CatalogLoader() {
@@ -116,7 +116,7 @@ bool CatalogLoader::load(const string& path) {
         } catch (...) {
             continue;
         }
-        if (count >= MAX_MEDIA_ITEMS || find(item.id) != NULL) {
+        if (find(item.id) != NULL) {
             continue;
         }
         ensureCapacity(count + 1);
@@ -157,8 +157,7 @@ int CatalogLoader::size() const {
 }
 
 MediaItem* CatalogLoader::addItem(const MediaItem& item) {
-    if (count >= MAX_MEDIA_ITEMS || item.id.empty() ||
-        find(item.id) != NULL) {
+    if (item.id.empty() || find(item.id) != NULL) {
         return NULL;
     }
     if (!ensureCapacity(count + 1)) return NULL;

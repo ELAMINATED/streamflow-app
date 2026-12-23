@@ -3,6 +3,8 @@
 
 #include "../models/MediaModels.h"
 
+#include <vector>
+
 class StreamLookup {
 public:
     explicit StreamLookup(int bucketCount = 53);
@@ -16,7 +18,8 @@ public:
     // O(1) expected exact lookup through the chained hash table.
     MediaItem* findById(const string& id) const;
     // O(p + k) prefix traversal and result collection in the custom trie.
-    int searchPrefix(const string& prefix, MediaItem** output, int maxItems) const;
+    void searchPrefix(const string& prefix,
+                      vector<MediaItem*>& output) const;
     int bucketCount() const;
     int itemCount() const;
     int collisionCount() const;
@@ -44,8 +47,7 @@ private:
     unsigned long hash(const string& value) const;
     static int charIndex(char value);
     static string normalize(const string& value);
-    static void collect(TrieNode* node, MediaItem** output, int maxItems,
-                        int& count);
+    static void collect(TrieNode* node, vector<MediaItem*>& output);
     static void destroyTrie(TrieNode* node);
 };
 
